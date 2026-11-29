@@ -1,0 +1,2205 @@
+import { useState, useEffect, useMemo, useCallback } from 'react';
+import { db, auth } from '../../config/firebase';
+import {
+  collection,
+  query,
+  where,
+  getDocs,
+  getDoc,
+  doc,
+  addDoc,
+  updateDoc,
+  writeBatch,
+  serverTimestamp
+} from 'firebase/firestore';
+import {
+  BarChart3,
+  Plus,
+  Download,
+  Lock,
+  Unlock,
+  ClipboardList,
+  Copy,
+  Check,
+  FileSpreadsheet,
+  ExternalLink,
+  AlertTriangle,
+  Layers,
+  Edit2
+} from 'lucide-react';
+import Modal from '../../components/common/Modal';
+import {
+  DEFAULT_SURVEY_TEMPLATE,
+  DEFAULT_TEMPLATE_ID,
+  ensureDefaultTemplateInDb,
+  getAllClosedQuestions
+} from '../../config/surveysConfig';
+import {
+  buildDepartmentAnalytics,
+  formatScore,
+  formatDelta,
+  formatPercent,
+  getScoreHeatmapStyle,
+  getProfessorSiglas
+} from '../../utils/surveyMetrics';
+import {
+  computeEffectiveStudents,
+  exportAnalyticsToExcel
+} from '../../utils/studentRosterUtils';
+
+const CYCLE_HEADER_COLORS = {
+  DAM: { bg: 'rgba(234, 88, 12, 0.35)', border: 'rgba(251, 146, 60, 0.5)', text: '#fed7aa' },
+  DAW: { bg: 'rgba(37, 99, 235, 0.35)', border: 'rgba(96, 165, 250, 0.5)', text: '#bfdbfe' },
+  IFC: { bg: 'rgba(202, 138, 4, 0.35)', border: 'rgba(250, 204, 21, 0.5)', text: '#fef08a' },
+  SMR: { bg: 'rgba(5, 150, 105, 0.35)', border: 'rgba(52, 211, 153, 0.5)', text: '#a7f3d0' },
+  DEFAULT: { bg: 'rgba(99, 102, 241, 0.3)', border: 'rgba(129, 140, 248, 0.5)', text: '#c7d2fe' }
+};
+
+const getCycleStyle = (ciclo = '') =>
+  CYCLE_HEADER_COLORS[ciclo.toUpperCase()] || CYCLE_HEADER_COLORS.DEFAULT;
+
+const MiniTrend = ({ delta }) => {
+  const info = formatDelta(delta);
+  if (!info || info.dir === 'flat') return null;
+  const isUp = info.dir === 'up';
+  return (
+    <span
+      style={{
+        display: 'inline-block',
+        fontSize: '0.62rem',
+        fontWeight: '800',
+        marginLeft: '2px',
+        color: isUp ? '#34d399' : '#f87171',
+        lineHeight: 1
+      }}
+      title={`Tendencia vs eval. anterior: ${info.text}`}
+    >
+      {isUp ? '▲' : '▼'}
+    </span>
+  );
+};
+
+export default function DepartmentSurveys() {
+  const activeIesId = localStorage.getItem('activeIesId');
+  const activeRole = localStorage.getItem('activeRole') || 'jefe_departamento';
+
+  const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState('matriz'); // 'matriz' | 'resumen' | 'convocatorias' | 'plantillas'
+  const [userProfile, setUserProfile] = useState(null);
+  const [userDept, setUserDept] = useState('');
+  const [academicYears, setAcademicYears] = useState([]);
+  const [selectedYearId, setSelectedYearId] = useState('');
+
+  // Datos principales
+  const [templates, setTemplates] = useState([DEFAULT_SURVEY_TEMPLATE]);
+  const [assignments, setAssignments] = useState([]);
+  const [professorsMap, setProfessorsMap] = useState({});
+  const [campaigns, setCampaigns] = useState([]);
+  const [instances, setInstances] = useState([]);
+  const [responses, setResponses] = useState([]);
+  const [enrolledCountByImp, setEnrolledCountByImp] = useState({});
+
+  // Controles de la matriz
+  const [selectedMatrixView, setSelectedMatrixView] = useState('FINAL'); // 'FINAL' | campanaId
+  const [showTrends, setShowTrends] = useState(true);
+  const [drilldownCol, setDrilldownCol] = useState(null);
+
+  // Modal Crear / Editar convocatoria y seleccionar módulos uno a uno
+  const [publishModal, setPublishModal] = useState({
+    isOpen: false,
+    editingCampaign: null,
+    titulo: '1ª Evaluación',
+    plantillaId: DEFAULT_TEMPLATE_ID,
+    selectedImpIds: new Set(),
+    lockedImpIds: new Set()
+  });
+
+  // Modal confirmar cierre/reapertura/eliminación de convocatoria
+  const [campaignActionModal, setCampaignActionModal] = useState({
+    isOpen: false,
+    type: null, // 'close' | 'reopen' | 'delete'
+    campaign: null
+  });
+
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [toast, setToast] = useState(null);
+
+  const showToast = (message, type = 'success') => {
+    setToast({ message, type });
+    setTimeout(() => {
+      setToast((prev) => (prev?.message === message ? null : prev));
+    }, 4000);
+  };
+
+  // 1. Cargar perfil, departamento, años y plantillas
+  useEffect(() => {
+    const fetchInitial = async () => {
+      if (!activeIesId || !auth.currentUser) return;
+      setLoading(true);
+      try {
+        const [uSnap, yearsSnap, staffSnap, tplDefault] = await Promise.all([
+          getDoc(doc(db, 'usuarios', auth.currentUser.uid)),
+          getDocs(query(collection(db, 'cursos_academicos'), where('iesId', '==', activeIesId))),
+          getDocs(query(collection(db, 'usuarios'), where('iesIds', 'array-contains', activeIesId))),
+          ensureDefaultTemplateInDb(db)
+        ]);
+
+        const prof = uSnap.exists() ? uSnap.data() : null;
+        setUserProfile(prof);
+        const myRole = prof?.roles?.find(
+          (r) => r.rol === activeRole && r.iesId === activeIesId
+        );
+        setUserDept(myRole?.departamento || '');
+
+        const pMap = {};
+        staffSnap.docs.forEach((d) => {
+          pMap[d.id] = { id: d.id, ...d.data() };
+        });
+        setProfessorsMap(pMap);
+
+        const years = yearsSnap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (Number(b.añoInicio) || 0) - (Number(a.añoInicio) || 0));
+        setAcademicYears(years);
+
+        const now = new Date();
+        const curStart = now.getMonth() >= 8 ? now.getFullYear() : now.getFullYear() - 1;
+        const curDoc = years.find((y) => Number(y.añoInicio) === curStart) || years[0];
+        if (curDoc) setSelectedYearId(curDoc.id);
+
+        // Cargar todas las plantillas disponibles en Firestore
+        const tplSnap = await getDocs(collection(db, 'encuesta_plantillas'));
+        const tpls = tplSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        if (tpls.length > 0) {
+          setTemplates(tpls);
+        } else if (tplDefault) {
+          setTemplates([tplDefault]);
+        }
+      } catch (err) {
+        console.error('Error inicializando panel de encuestas:', err);
+      } finally {
+        setLoading(false);
+      }
+    };
+    fetchInitial();
+  }, [activeIesId, activeRole]);
+
+  // 2. Cargar datos del año y departamento seleccionado
+  const loadDepartmentSurveyData = useCallback(async () => {
+    if (!activeIesId || !selectedYearId) return;
+    if (activeRole === 'jefe_departamento' && !userDept) return;
+
+    setLoading(true);
+    try {
+      const assignQuery =
+        activeRole === 'jefe_departamento'
+          ? query(
+              collection(db, 'ies_imparticiones'),
+              where('iesId', '==', activeIesId),
+              where('cursoAcademicoId', '==', selectedYearId),
+              where('departamento', '==', userDept)
+            )
+          : query(
+              collection(db, 'ies_imparticiones'),
+              where('iesId', '==', activeIesId),
+              where('cursoAcademicoId', '==', selectedYearId)
+            );
+
+      const campQuery =
+        activeRole === 'jefe_departamento'
+          ? query(
+              collection(db, 'encuesta_campanas'),
+              where('iesId', '==', activeIesId),
+              where('cursoAcademicoId', '==', selectedYearId),
+              where('departamento', '==', userDept)
+            )
+          : query(
+              collection(db, 'encuesta_campanas'),
+              where('iesId', '==', activeIesId),
+              where('cursoAcademicoId', '==', selectedYearId)
+            );
+
+      const instQuery =
+        activeRole === 'jefe_departamento'
+          ? query(
+              collection(db, 'encuesta_instancias'),
+              where('iesId', '==', activeIesId),
+              where('cursoAcademicoId', '==', selectedYearId),
+              where('departamento', '==', userDept)
+            )
+          : query(
+              collection(db, 'encuesta_instancias'),
+              where('iesId', '==', activeIesId),
+              where('cursoAcademicoId', '==', selectedYearId)
+            );
+
+      const respQuery =
+        activeRole === 'jefe_departamento'
+          ? query(
+              collection(db, 'encuesta_respuestas'),
+              where('iesId', '==', activeIesId),
+              where('cursoAcademicoId', '==', selectedYearId),
+              where('departamento', '==', userDept)
+            )
+          : query(
+              collection(db, 'encuesta_respuestas'),
+              where('iesId', '==', activeIesId),
+              where('cursoAcademicoId', '==', selectedYearId)
+            );
+
+      const [assignSnap, campSnap, instSnap, respSnap, studentsSnap, ovSnap] = await Promise.all([
+        getDocs(assignQuery),
+        getDocs(campQuery),
+        getDocs(instQuery),
+        getDocs(respQuery),
+        getDocs(
+          query(
+            collection(db, 'ies_grupos_alumnos'),
+            where('iesId', '==', activeIesId),
+            where('cursoAcademicoId', '==', selectedYearId)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, 'ies_imparticion_alumnos'),
+            where('iesId', '==', activeIesId),
+            where('cursoAcademicoId', '==', selectedYearId)
+          )
+        )
+      ]);
+
+      const assigns = assignSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => {
+          const gCmp = (a.grupoNombre || '').localeCompare(b.grupoNombre || '', 'es', { numeric: true });
+          if (gCmp !== 0) return gCmp;
+          return (a.asignaturaSigla || '').localeCompare(b.asignaturaSigla || '', 'es');
+        });
+      setAssignments(assigns);
+
+      const camps = campSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      setCampaigns(camps);
+      setInstances(instSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      setResponses(respSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
+
+      // Contar alumnos efectivos por impartición
+      const studentsByGroup = {};
+      studentsSnap.docs.forEach((d) => {
+        const data = d.data();
+        if (!studentsByGroup[data.grupoId]) studentsByGroup[data.grupoId] = [];
+        studentsByGroup[data.grupoId].push(data);
+      });
+      const ovMap = {};
+      ovSnap.docs.forEach((d) => {
+        ovMap[d.id] = d.data();
+      });
+
+      const countMap = {};
+      assigns.forEach((a) => {
+        countMap[a.id] = computeEffectiveStudents(
+          studentsByGroup[a.grupoId] || [],
+          ovMap[a.id]
+        ).length;
+      });
+      setEnrolledCountByImp(countMap);
+
+      // Si no hay convocatorias todavía, llevar directamente a la pestaña de convocatorias
+      if (camps.length === 0) {
+        setActiveTab('convocatorias');
+      }
+    } catch (err) {
+      console.error('Error cargando datos de encuestas del departamento:', err);
+    } finally {
+      setLoading(false);
+    }
+  }, [activeIesId, selectedYearId, userDept, activeRole]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      loadDepartmentSurveyData();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [loadDepartmentSurveyData]);
+
+  const activeTemplate = useMemo(
+    () => templates.find((t) => t.id === DEFAULT_TEMPLATE_ID) || templates[0] || DEFAULT_SURVEY_TEMPLATE,
+    [templates]
+  );
+
+  const closedQuestions = useMemo(
+    () => getAllClosedQuestions(activeTemplate),
+    [activeTemplate]
+  );
+
+  const analytics = useMemo(
+    () =>
+      buildDepartmentAnalytics({
+        campaigns,
+        instances,
+        responses,
+        template: activeTemplate,
+        enrolledCountByImparticion: enrolledCountByImp
+      }),
+    [campaigns, instances, responses, activeTemplate, enrolledCountByImp]
+  );
+
+  const currentMatrixData = useMemo(() => {
+    if (selectedMatrixView === 'FINAL') return analytics.finalView;
+    return analytics.campaignViews[selectedMatrixView] || analytics.finalView;
+  }, [analytics, selectedMatrixView]);
+
+  const selectedYearObj = useMemo(
+    () => academicYears.find((y) => y.id === selectedYearId) || null,
+    [academicYears, selectedYearId]
+  );
+
+  // --- CREAR / EDITAR CONVOCATORIA Y SELECCIÓN DE MÓDULOS ---
+
+  const openPublishModal = () => {
+    const nextNum = campaigns.length + 1;
+    const defaultTitle =
+      nextNum === 1
+        ? '1ª Evaluación'
+        : nextNum === 2
+        ? '2ª Evaluación'
+        : nextNum === 3
+        ? '3ª Evaluación / Final'
+        : `Evaluación ${nextNum}`;
+
+    setPublishModal({
+      isOpen: true,
+      editingCampaign: null,
+      titulo: defaultTitle,
+      plantillaId: activeTemplate.id || DEFAULT_TEMPLATE_ID,
+      selectedImpIds: new Set(assignments.map((a) => a.id)),
+      lockedImpIds: new Set()
+    });
+  };
+
+  const openEditCampaignModal = (camp) => {
+    const campInsts = instances.filter((i) => i.campanaId === camp.id);
+    const selectedIds = new Set(campInsts.map((i) => i.imparticionId));
+    const lockedIds = new Set(
+      campInsts
+        .filter((i) => (i.respuestasCount || 0) > 0)
+        .map((i) => i.imparticionId)
+    );
+
+    setPublishModal({
+      isOpen: true,
+      editingCampaign: camp,
+      titulo: camp.titulo || '',
+      plantillaId: camp.plantillaId || activeTemplate.id || DEFAULT_TEMPLATE_ID,
+      selectedImpIds: selectedIds,
+      lockedImpIds: lockedIds
+    });
+  };
+
+  const togglePublishAssignment = (impId) => {
+    setPublishModal((prev) => {
+      if (prev.lockedImpIds.has(impId)) return prev;
+      const next = new Set(prev.selectedImpIds);
+      if (next.has(impId)) next.delete(impId);
+      else next.add(impId);
+      return { ...prev, selectedImpIds: next };
+    });
+  };
+
+  const togglePublishGroup = (grupoNombre) => {
+    const idsInGroup = assignments
+      .filter((a) => a.grupoNombre === grupoNombre)
+      .map((a) => a.id);
+    setPublishModal((prev) => {
+      const next = new Set(prev.selectedImpIds);
+      const toggleable = idsInGroup.filter((id) => !prev.lockedImpIds.has(id));
+      const allChecked = toggleable.length > 0 && toggleable.every((id) => next.has(id));
+      toggleable.forEach((id) => {
+        if (allChecked) next.delete(id);
+        else next.add(id);
+      });
+      return { ...prev, selectedImpIds: next };
+    });
+  };
+
+  const handlePublishCampaign = async (e) => {
+    e.preventDefault();
+    const titulo = publishModal.titulo.trim();
+    if (!titulo || publishModal.selectedImpIds.size === 0) return;
+
+    setIsProcessing(true);
+    try {
+      const editing = publishModal.editingCampaign;
+
+      if (editing) {
+        // MODO EDICIÓN: añadir módulos marcados nuevos, quitar desmarcados sin respuestas y actualizar título
+        const campInsts = instances.filter((i) => i.campanaId === editing.id);
+        const existingByImpId = new Map(campInsts.map((i) => [i.imparticionId, i]));
+
+        const toAdd = assignments.filter(
+          (a) => publishModal.selectedImpIds.has(a.id) && !existingByImpId.has(a.id)
+        );
+        const toRemove = campInsts.filter(
+          (inst) =>
+            !publishModal.selectedImpIds.has(inst.imparticionId) &&
+            (inst.respuestasCount || 0) === 0
+        );
+        const toKeep = campInsts.filter(
+          (inst) =>
+            publishModal.selectedImpIds.has(inst.imparticionId) ||
+            (inst.respuestasCount || 0) > 0
+        );
+        const titleChanged = titulo !== editing.titulo;
+
+        const ops = [];
+        ops.push({
+          kind: 'update',
+          ref: doc(db, 'encuesta_campanas', editing.id),
+          data: {
+            titulo,
+            totalInstancias: toKeep.length + toAdd.length,
+            updatedAt: serverTimestamp()
+          }
+        });
+
+        toAdd.forEach((assign) => {
+          const profObj = professorsMap[assign.usuarioId];
+          ops.push({
+            kind: 'set',
+            ref: doc(collection(db, 'encuesta_instancias')),
+            data: {
+              iesId: activeIesId,
+              cursoAcademicoId: selectedYearId,
+              cursoAcademicoLabel: selectedYearObj?.nombre || assign.cursoAcademicoLabel || '',
+              departamento: assign.departamento || userDept || '',
+              campanaId: editing.id,
+              campanaTitulo: titulo,
+              campanaOrden: editing.orden,
+              plantillaId: editing.plantillaId || DEFAULT_TEMPLATE_ID,
+              imparticionId: assign.id,
+              grupoId: assign.grupoId,
+              grupoNombre: assign.grupoNombre || '',
+              iesEstudioId: assign.iesEstudioId || '',
+              titulacionNombre: assign.titulacionNombre || '',
+              asignaturaId: assign.asignaturaId || '',
+              asignaturaNombre: assign.asignaturaNombre || '',
+              asignaturaSigla: assign.asignaturaSigla || '',
+              profesorId: assign.usuarioId || '',
+              profesorNombre: assign.profesorNombre || '',
+              profesorSiglas: getProfessorSiglas(assign.profesorNombre, profObj),
+              estado: editing.estado,
+              totalAlumnosSnapshot: enrolledCountByImp[assign.id] || 0,
+              respuestasCount: 0,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp()
+            }
+          });
+        });
+
+        toRemove.forEach((inst) => {
+          ops.push({ kind: 'delete', ref: doc(db, 'encuesta_instancias', inst.id) });
+        });
+
+        if (titleChanged) {
+          toKeep.forEach((inst) => {
+            ops.push({
+              kind: 'update',
+              ref: doc(db, 'encuesta_instancias', inst.id),
+              data: { campanaTitulo: titulo, updatedAt: serverTimestamp() }
+            });
+          });
+        }
+
+        for (let i = 0; i < ops.length; i += 400) {
+          const batch = writeBatch(db);
+          ops.slice(i, i + 400).forEach((op) => {
+            if (op.kind === 'set') batch.set(op.ref, op.data);
+            else if (op.kind === 'update') batch.update(op.ref, op.data);
+            else if (op.kind === 'delete') batch.delete(op.ref);
+          });
+          await batch.commit();
+        }
+
+        const changes = [];
+        if (toAdd.length > 0) changes.push(`+${toAdd.length} añadidos`);
+        if (toRemove.length > 0) changes.push(`-${toRemove.length} quitados`);
+        setPublishModal((p) => ({ ...p, isOpen: false, editingCampaign: null }));
+        showToast(
+          changes.length > 0
+            ? `Convocatoria "${titulo}" actualizada (${changes.join(', ')}).`
+            : `Convocatoria "${titulo}" actualizada.`
+        );
+        await loadDepartmentSurveyData();
+        return;
+      }
+
+      // MODO CREACIÓN
+      const orden =
+        campaigns.reduce((max, c) => Math.max(max, Number(c.orden) || 0), 0) + 1;
+      const creatorName = userProfile
+        ? `${userProfile.nombre || ''} ${userProfile.apellidos || ''}`.trim()
+        : auth.currentUser?.email || '';
+
+      const selectedAssigns = assignments.filter((a) =>
+        publishModal.selectedImpIds.has(a.id)
+      );
+
+      // 1. Crear documento de campaña
+      const campRef = await addDoc(collection(db, 'encuesta_campanas'), {
+        iesId: activeIesId,
+        cursoAcademicoId: selectedYearId,
+        cursoAcademicoLabel: selectedYearObj?.nombre || '',
+        departamento: userDept || selectedAssigns[0]?.departamento || '',
+        titulo,
+        orden,
+        plantillaId: publishModal.plantillaId,
+        estado: 'abierta',
+        totalInstancias: selectedAssigns.length,
+        createdBy: auth.currentUser.uid,
+        createdByName: creatorName,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+
+      // 2. Crear instancias en lotes (batch)
+      const chunks = [];
+      for (let i = 0; i < selectedAssigns.length; i += 400) {
+        chunks.push(selectedAssigns.slice(i, i + 400));
+      }
+
+      for (const chunk of chunks) {
+        const batch = writeBatch(db);
+        chunk.forEach((assign) => {
+          const profObj = professorsMap[assign.usuarioId];
+          const siglas = getProfessorSiglas(assign.profesorNombre, profObj);
+          const instRef = doc(collection(db, 'encuesta_instancias'));
+          batch.set(instRef, {
+            iesId: activeIesId,
+            cursoAcademicoId: selectedYearId,
+            cursoAcademicoLabel: selectedYearObj?.nombre || assign.cursoAcademicoLabel || '',
+            departamento: assign.departamento || userDept || '',
+            campanaId: campRef.id,
+            campanaTitulo: titulo,
+            campanaOrden: orden,
+            plantillaId: publishModal.plantillaId,
+            imparticionId: assign.id,
+            grupoId: assign.grupoId,
+            grupoNombre: assign.grupoNombre || '',
+            iesEstudioId: assign.iesEstudioId || '',
+            titulacionNombre: assign.titulacionNombre || '',
+            asignaturaId: assign.asignaturaId || '',
+            asignaturaNombre: assign.asignaturaNombre || '',
+            asignaturaSigla: assign.asignaturaSigla || '',
+            profesorId: assign.usuarioId || '',
+            profesorNombre: assign.profesorNombre || '',
+            profesorSiglas: siglas,
+            estado: 'abierta',
+            totalAlumnosSnapshot: enrolledCountByImp[assign.id] || 0,
+            respuestasCount: 0,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp()
+          });
+        });
+        await batch.commit();
+      }
+
+      setPublishModal((p) => ({ ...p, isOpen: false, editingCampaign: null }));
+      showToast(
+        `Convocatoria "${titulo}" publicada para ${selectedAssigns.length} ${
+          selectedAssigns.length === 1 ? 'módulo' : 'módulos'
+        }.`
+      );
+      await loadDepartmentSurveyData();
+      setActiveTab('convocatorias');
+    } catch (err) {
+      console.error('Error guardando convocatoria:', err);
+      showToast('No se pudo guardar la convocatoria.', 'error');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  // --- CERRAR / REABRIR / ELIMINAR CONVOCATORIA ---
+
+  const executeCampaignAction = async () => {
+    const { type, campaign } = campaignActionModal;
+    if (!campaign || !type) return;
+
+    setIsProcessing(true);
+    try {
+      const campInsts = instances.filter((i) => i.campanaId === campaign.id);
+
+      if (type === 'close' || type === 'reopen') {
+        const newEstado = type === 'close' ? 'cerrada' : 'abierta';
+        await updateDoc(doc(db, 'encuesta_campanas', campaign.id), {
+          estado: newEstado,
+          ...(type === 'close' ? { closedAt: serverTimestamp() } : {}),
+          updatedAt: serverTimestamp()
+        });
+
+        for (let i = 0; i < campInsts.length; i += 400) {
+          const batch = writeBatch(db);
+          campInsts.slice(i, i + 400).forEach((inst) => {
+            batch.update(doc(db, 'encuesta_instancias', inst.id), {
+              estado: newEstado,
+              ...(type === 'close'
+                ? {
+                    closedAt: serverTimestamp(),
+                    totalAlumnosSnapshot: enrolledCountByImp[inst.imparticionId] ?? inst.totalAlumnosSnapshot ?? 0
+                  }
+                : {}),
+              updatedAt: serverTimestamp()
+            });
+          });
+          await batch.commit();
+        }
+
+        showToast(
+          type === 'close'
+            ? `Convocatoria "${campaign.titulo}" cerrada. Los alumnos ya no pueden responder.`
+            : `Convocatoria "${campaign.titulo}" reabierta.`
+        );
+      } else if (type === 'delete') {
+        // Eliminar campaña, sus instancias, sus respuestas, participaciones y comentarios
+        const [partSnap, commSnap] = await Promise.all([
+          getDocs(query(collection(db, 'encuesta_participaciones'), where('campanaId', '==', campaign.id))),
+          getDocs(query(collection(db, 'encuesta_comentarios_privados'), where('campanaId', '==', campaign.id)))
+        ]);
+        const campResps = responses.filter((r) => r.campanaId === campaign.id);
+
+        const allRefs = [
+          doc(db, 'encuesta_campanas', campaign.id),
+          ...campInsts.map((i) => doc(db, 'encuesta_instancias', i.id)),
+          ...campResps.map((r) => doc(db, 'encuesta_respuestas', r.id)),
+          ...partSnap.docs.map((d) => d.ref),
+          ...commSnap.docs.map((d) => d.ref)
+        ];
+
+        for (let i = 0; i < allRefs.length; i += 400) {
+          const batch = writeBatch(db);
+          allRefs.slice(i, i + 400).forEach((ref) => batch.delete(ref));
+          await batch.commit();
+        }
+        showToast(`Convocatoria "${campaign.titulo}" eliminada.`);
+      }
+
+      setCampaignActionModal({ isOpen: false, type: null, campaign: null });
+      await loadDepartmentSurveyData();
+    } catch (err) {
+      console.error('Error ejecutando acción sobre convocatoria:', err);
+      showToast('No se pudo completar la operación.', 'error');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleCopyStudentLink = async () => {
+    const url = `${window.location.origin}/encuestas`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2500);
+    } catch {
+      window.prompt('Enlace para los alumnos:', url);
+    }
+  };
+
+  const handleExportExcel = () => {
+    if (analytics.columns.length === 0) return;
+    exportAnalyticsToExcel({
+      academicYearLabel: selectedYearObj?.nombre || '',
+      department: userDept,
+      template: activeTemplate,
+      analytics
+    });
+    showToast('Archivo Excel descargado correctamente.');
+  };
+
+  // Agrupación de imparticiones para el modal de publicación
+  const assignmentsByGroup = useMemo(() => {
+    const map = {};
+    assignments.forEach((a) => {
+      const gn = a.grupoNombre || 'Sin grupo';
+      if (!map[gn]) map[gn] = [];
+      map[gn].push(a);
+    });
+    return Object.entries(map).sort(([a], [b]) => a.localeCompare(b, 'es', { numeric: true }));
+  }, [assignments]);
+
+  if (loading && assignments.length === 0 && campaigns.length === 0) {
+    return (
+      <div style={{ padding: '4rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+        Cargando analítica de encuestas de calidad...
+      </div>
+    );
+  }
+
+  return (
+    <div className="animate-fade-in" style={{ maxWidth: '100%', paddingBottom: '2.5rem' }}>
+      {toast && (
+        <div className="toast-container">
+          <div className={`toast toast-${toast.type}`}>
+            <span>{toast.message}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Cabecera compacta y alineada */}
+      <header style={styles.header}>
+        <div style={{ minWidth: 0 }}>
+          <h1 style={styles.title}>Encuestas de Calidad</h1>
+          <p style={styles.subtitle}>
+            Departamento de {userDept || 'Todos'}
+          </p>
+        </div>
+
+        <div style={styles.headerToolbar}>
+          <select
+            className="input-field"
+            value={selectedYearId}
+            onChange={(e) => setSelectedYearId(e.target.value)}
+            title="Curso académico"
+            style={styles.yearSelect}
+          >
+            {academicYears.map((y) => (
+              <option key={y.id} value={y.id}>
+                {y.nombre}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            className="btn-icon"
+            onClick={handleCopyStudentLink}
+            style={styles.toolbarIconBtn}
+            title={copiedLink ? '¡Enlace copiado al portapapeles!' : 'Copiar enlace del portal para alumnos (/encuestas)'}
+          >
+            {copiedLink ? <Check size={17} color="#34d399" /> : <Copy size={17} />}
+          </button>
+
+          <a
+            href="/encuestas"
+            target="_blank"
+            rel="noreferrer"
+            className="btn-icon"
+            style={styles.toolbarIconBtn}
+            title="Abrir portal de encuestas de alumnos en nueva pestaña"
+          >
+            <ExternalLink size={17} />
+          </a>
+
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={openPublishModal}
+            style={styles.publishBtn}
+            title="Crear y publicar una nueva convocatoria de encuestas"
+          >
+            <Plus size={16} />
+            Publicar
+          </button>
+        </div>
+      </header>
+
+      {/* Navegación por pestañas en barra segmentada de una sola línea */}
+      <div style={styles.tabsWrapper}>
+        <div style={styles.tabsBar}>
+          <button
+            type="button"
+            onClick={() => setActiveTab('matriz')}
+            title="Cuadro de Resultados (Matriz sobre 10)"
+            style={{ ...styles.tabBtn, ...(activeTab === 'matriz' ? styles.tabBtnActive : {}) }}
+          >
+            <FileSpreadsheet size={15} />
+            <span>Resultados</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('resumen')}
+            title="Resumen de medias por Profesores y Cursos"
+            style={{ ...styles.tabBtn, ...(activeTab === 'resumen' ? styles.tabBtnActive : {}) }}
+          >
+            <BarChart3 size={15} />
+            <span>Profesores</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('convocatorias')}
+            title="Gestionar convocatorias, seleccionar módulos y cerrar encuestas"
+            style={{ ...styles.tabBtn, ...(activeTab === 'convocatorias' ? styles.tabBtnActive : {}) }}
+          >
+            <ClipboardList size={15} />
+            <span>Convocatorias ({campaigns.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('plantillas')}
+            title="Consultar la plantilla de encuesta activa"
+            style={{ ...styles.tabBtn, ...(activeTab === 'plantillas' ? styles.tabBtnActive : {}) }}
+          >
+            <Layers size={15} />
+            <span>Plantilla</span>
+          </button>
+        </div>
+      </div>
+
+      {/* ================= TAB 1: CUADRO MATRIZ DE RESULTADOS ================= */}
+      {activeTab === 'matriz' && (
+        <>
+          {analytics.columns.length === 0 ? (
+            <div className="glass-panel" style={{ padding: '3rem', textAlign: 'center', borderRadius: '18px' }}>
+              <FileSpreadsheet size={44} style={{ opacity: 0.3, marginBottom: '0.75rem' }} />
+              <h2 style={{ marginBottom: '0.5rem' }}>Sin convocatorias publicadas aún</h2>
+              <p style={{ marginBottom: '1.25rem' }}>
+                Pulsa en "Publicar Encuestas" para lanzar una convocatoria (p. ej. 1ª Evaluación) para los módulos del departamento.
+              </p>
+              <button type="button" className="btn-primary" style={{ margin: '0 auto' }} onClick={openPublishModal}>
+                <Plus size={16} /> Publicar Primera Convocatoria
+              </button>
+            </div>
+          ) : (
+            <div className="glass-panel" style={{ padding: '1.25rem', borderRadius: '18px' }}>
+              {/* Barra de controles de la matriz */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem' }}>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMatrixView('FINAL')}
+                    style={{
+                      ...styles.evalPill,
+                      ...(selectedMatrixView === 'FINAL' ? styles.evalPillActive : {})
+                    }}
+                  >
+                    FINAL (Media)
+                  </button>
+                  {analytics.orderedCampaigns.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setSelectedMatrixView(c.id)}
+                      style={{
+                        ...styles.evalPill,
+                        ...(selectedMatrixView === c.id ? styles.evalPillActive : {})
+                      }}
+                    >
+                      {c.titulo}
+                    </button>
+                  ))}
+                </div>
+
+                <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                  {analytics.orderedCampaigns.length > 1 && (
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem', color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={showTrends}
+                        onChange={(e) => setShowTrends(e.target.checked)}
+                      />
+                      Mostrar tendencias (▲/▼)
+                    </label>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={handleExportExcel}
+                    style={{ padding: '0.45rem 0.9rem', fontSize: '0.82rem', gap: '6px' }}
+                  >
+                    <Download size={15} />
+                    Exportar Excel (.xlsx)
+                  </button>
+                </div>
+              </div>
+
+              {/* Tabla Matriz estilo Excel con columnas fijas a la izquierda */}
+              <div style={styles.matrixScrollWrapper}>
+                <table style={styles.matrixTable}>
+                  <thead>
+                    {/* Fila 1: Título vista + Grupos */}
+                    <tr>
+                      <th colSpan={2} style={{ ...styles.stickyCorner, background: '#1e1b4b', color: '#e0e7ff', fontSize: '0.9rem', fontWeight: '900' }}>
+                        {selectedMatrixView === 'FINAL'
+                          ? 'FINAL'
+                          : analytics.orderedCampaigns.find((c) => c.id === selectedMatrixView)?.titulo || ''}
+                      </th>
+                      {analytics.groupedColumns.map((grp) => {
+                        const cs = getCycleStyle(grp.parsed.ciclo);
+                        return (
+                          <th
+                            key={grp.grupoNombre}
+                            colSpan={grp.columns.length}
+                            style={{
+                              ...styles.matrixGroupTh,
+                              background: cs.bg,
+                              color: cs.text,
+                              borderLeft: `2px solid ${cs.border}`,
+                              borderRight: `2px solid ${cs.border}`
+                            }}
+                          >
+                            {grp.grupoNombre}
+                          </th>
+                        );
+                      })}
+                    </tr>
+
+                    {/* Fila 2: Nota global + Siglas de módulos */}
+                    <tr>
+                      <th colSpan={2} style={{ ...styles.stickyCorner, top: '30px', background: '#13172a', fontSize: '1.25rem', fontWeight: '900', color: '#60a5fa' }}>
+                        {formatScore(currentMatrixData.mediaGlobal)}
+                      </th>
+                      {analytics.groupedColumns.map((grp) => {
+                        const cs = getCycleStyle(grp.parsed.ciclo);
+                        return grp.columns.map((col, cIdx) => (
+                          <th
+                            key={col.imparticionId}
+                            onClick={() => setDrilldownCol(col)}
+                            title={`${col.asignaturaNombre} (${col.grupoNombre}) — Prof: ${col.profesorNombre}. Pulsa para ver detalle`}
+                            style={{
+                              ...styles.matrixModTh,
+                              borderLeft: cIdx === 0 ? `2px solid ${cs.border}` : '1px solid rgba(255,255,255,0.06)',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {col.asignaturaSigla}
+                          </th>
+                        ));
+                      })}
+                    </tr>
+                  </thead>
+
+                  <tbody>
+                    {/* Fila NOTA */}
+                    <tr>
+                      <td colSpan={2} style={{ ...styles.stickyLabel, fontWeight: '800', color: '#fff', background: '#171c30' }}>
+                        NOTA
+                      </td>
+                      {analytics.groupedColumns.map((grp) => {
+                        const cs = getCycleStyle(grp.parsed.ciclo);
+                        return grp.columns.map((col, cIdx) => {
+                          const m = currentMatrixData.metricsByImp[col.imparticionId];
+                          const heat = getScoreHeatmapStyle(m?.nota);
+                          return (
+                            <td
+                              key={col.imparticionId}
+                              onClick={() => setDrilldownCol(col)}
+                              style={{
+                                ...styles.matrixCell,
+                                background: heat.background,
+                                color: heat.color,
+                                fontWeight: '800',
+                                borderLeft: cIdx === 0 ? `2px solid ${cs.border}` : undefined,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              {formatScore(m?.nota)}
+                              {showTrends && <MiniTrend delta={m?.notaTrend} />}
+                            </td>
+                          );
+                        });
+                      })}
+                    </tr>
+
+                    {/* Fila Nota PR */}
+                    <tr>
+                      <td colSpan={2} style={{ ...styles.stickyLabel, fontWeight: '700', color: '#c7d2fe', background: '#171c30' }}>
+                        Nota PR
+                      </td>
+                      {analytics.groupedColumns.map((grp) => {
+                        const cs = getCycleStyle(grp.parsed.ciclo);
+                        return grp.columns.map((col, cIdx) => {
+                          const m = currentMatrixData.metricsByImp[col.imparticionId];
+                          const heat = getScoreHeatmapStyle(m?.notaPr);
+                          return (
+                            <td
+                              key={col.imparticionId}
+                              onClick={() => setDrilldownCol(col)}
+                              style={{
+                                ...styles.matrixCell,
+                                background: heat.background,
+                                color: heat.color,
+                                fontWeight: '700',
+                                borderLeft: cIdx === 0 ? `2px solid ${cs.border}` : undefined,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              {formatScore(m?.notaPr)}
+                              {showTrends && <MiniTrend delta={m?.notaPrTrend} />}
+                            </td>
+                          );
+                        });
+                      })}
+                    </tr>
+
+                    {/* Fila PROF */}
+                    <tr>
+                      <td colSpan={2} style={{ ...styles.stickyLabel, fontWeight: '700', color: 'var(--text-secondary)', background: '#13172a' }}>
+                        PROF
+                      </td>
+                      {analytics.groupedColumns.map((grp) => {
+                        const cs = getCycleStyle(grp.parsed.ciclo);
+                        return grp.columns.map((col, cIdx) => (
+                          <td
+                            key={col.imparticionId}
+                            title={col.profesorNombre}
+                            style={{
+                              ...styles.matrixCell,
+                              background: 'rgba(255,255,255,0.03)',
+                              color: '#e2e8f0',
+                              fontWeight: '700',
+                              fontSize: '0.72rem',
+                              borderLeft: cIdx === 0 ? `2px solid ${cs.border}` : undefined
+                            }}
+                          >
+                            {col.profesorSiglas}
+                          </td>
+                        ));
+                      })}
+                    </tr>
+
+                    {/* Fila Part. */}
+                    <tr style={{ borderBottom: '2px solid rgba(255,255,255,0.16)' }}>
+                      <td style={{ ...styles.stickySectionCol, background: '#13172a', color: '#94a3b8' }}>
+                        Part.
+                      </td>
+                      <td style={{ ...styles.stickyItemCol, background: '#13172a', color: '#60a5fa', fontWeight: '800' }}>
+                        {formatPercent(currentMatrixData.participacionGlobal)}
+                      </td>
+                      {analytics.groupedColumns.map((grp) => {
+                        const cs = getCycleStyle(grp.parsed.ciclo);
+                        return grp.columns.map((col, cIdx) => {
+                          const m = currentMatrixData.metricsByImp[col.imparticionId];
+                          return (
+                            <td
+                              key={col.imparticionId}
+                              title={`${m?.participantes || 0} respuestas / ${m?.totalAlumnos || 0} alumnos matriculados`}
+                              style={{
+                                ...styles.matrixCell,
+                                background: 'rgba(255,255,255,0.02)',
+                                color: '#94a3b8',
+                                fontSize: '0.72rem',
+                                borderLeft: cIdx === 0 ? `2px solid ${cs.border}` : undefined
+                              }}
+                            >
+                              {formatPercent(m?.participacion)}
+                            </td>
+                          );
+                        });
+                      })}
+                    </tr>
+
+                    {/* Filas de los 13 ítems cerrados agrupados por sección */}
+                    {(activeTemplate.sections || []).map((section) =>
+                      section.questions.map((q, qIdx) => (
+                        <tr
+                          key={q.id}
+                          style={{
+                            borderTop:
+                              qIdx === 0 ? '2px solid rgba(255,255,255,0.12)' : undefined
+                          }}
+                        >
+                          {qIdx === 0 && (
+                            <td
+                              rowSpan={section.questions.length}
+                              style={{
+                                ...styles.stickySectionCol,
+                                background: '#13172a',
+                                borderLeft: `3px solid ${section.accentColor || '#6366f1'}`,
+                                color: '#e2e8f0',
+                                fontWeight: '800',
+                                fontSize: '0.68rem',
+                                textAlign: 'center'
+                              }}
+                            >
+                              {section.shortTitle}
+                            </td>
+                          )}
+                          <td
+                            title={q.label}
+                            style={{
+                              ...styles.stickyItemCol,
+                              background: '#171c30',
+                              color: '#e2e8f0',
+                              fontWeight: '600'
+                            }}
+                          >
+                            {q.shortLabel}
+                          </td>
+                          {analytics.groupedColumns.map((grp) => {
+                            const cs = getCycleStyle(grp.parsed.ciclo);
+                            return grp.columns.map((col, cIdx) => {
+                              const m = currentMatrixData.metricsByImp[col.imparticionId];
+                              const val = m?.itemScores?.[q.id];
+                              const trend = m?.itemTrends?.[q.id];
+                              const heat = getScoreHeatmapStyle(val);
+                              const trendInfo = formatDelta(trend);
+
+                              return (
+                                <td
+                                  key={col.imparticionId}
+                                  title={`${col.grupoNombre} ${col.asignaturaSigla} · ${q.shortLabel}: ${formatScore(val)}${trendInfo ? ` (${trendInfo.text})` : ''}`}
+                                  style={{
+                                    ...styles.matrixCell,
+                                    background: heat.background,
+                                    color: heat.color,
+                                    borderLeft: cIdx === 0 ? `2px solid ${cs.border}` : undefined
+                                  }}
+                                >
+                                  {formatScore(val)}
+                                  {showTrends && <MiniTrend delta={trend} />}
+                                </td>
+                              );
+                            });
+                          })}
+                        </tr>
+                      ))
+                    )}
+
+                    {/* Fila Media grupo */}
+                    <tr style={{ borderTop: '2px solid rgba(255,255,255,0.16)' }}>
+                      <td colSpan={2} style={{ ...styles.stickyLabel, fontWeight: '800', background: '#13172a', color: '#e2e8f0' }}>
+                        Media grupo
+                      </td>
+                      {analytics.groupedColumns.map((grp) => {
+                        const cs = getCycleStyle(grp.parsed.ciclo);
+                        const val = currentMatrixData.mediaGrupo[grp.grupoNombre];
+                        return (
+                          <td
+                            key={grp.grupoNombre}
+                            colSpan={grp.columns.length}
+                            style={{
+                              ...styles.matrixSummaryCell,
+                              borderLeft: `2px solid ${cs.border}`,
+                              borderRight: `2px solid ${cs.border}`,
+                              color: '#fff'
+                            }}
+                          >
+                            {formatScore(val)}
+                          </td>
+                        );
+                      })}
+                    </tr>
+
+                    {/* Fila Media curso */}
+                    <tr>
+                      <td colSpan={2} style={{ ...styles.stickyLabel, fontWeight: '800', background: '#13172a', color: '#a5b4fc' }}>
+                        Media curso
+                      </td>
+                      {analytics.courseGroups.map((cg) => {
+                        const totalCols = cg.groups.reduce((acc, g) => acc + g.columns.length, 0);
+                        const cs = getCycleStyle(cg.ciclo);
+                        const val = currentMatrixData.mediaCurso[cg.cursoKey];
+                        return (
+                          <td
+                            key={cg.cursoKey}
+                            colSpan={totalCols}
+                            style={{
+                              ...styles.matrixSummaryCell,
+                              background: 'rgba(99, 102, 241, 0.08)',
+                              borderLeft: `2px solid ${cs.border}`,
+                              borderRight: `2px solid ${cs.border}`,
+                              color: '#a5b4fc'
+                            }}
+                          >
+                            {cg.cursoKey}: {formatScore(val)}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <p style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '0.85rem' }}>
+                Pulsa en la cabecera o nota de cualquier módulo para ver su comparativa detallada entre evaluaciones. Los comentarios abiertos de los alumnos son estrictamente privados de cada profesor.
+              </p>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* ================= TAB 2: RESUMEN DE PROFESORES Y CURSOS ================= */}
+      {activeTab === 'resumen' && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.5fr) minmax(300px, 1fr)', gap: '1.25rem', alignItems: 'start' }}>
+          {/* Tabla Resumen Profesores */}
+          <div className="glass-panel" style={{ padding: '1.25rem', borderRadius: '18px' }}>
+            <h2 style={{ fontSize: '1.2rem', fontWeight: '800', marginBottom: '0.35rem' }}>
+              Evolución por Profesor (Nota PR)
+            </h2>
+            <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginBottom: '1rem' }}>
+              Media de los 4 ítems docentes (Domina, Expone, Resuelve dudas, Motiva) sobre 10.
+            </p>
+
+            {analytics.teacherSummary.length === 0 ? (
+              <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+                No hay datos disponibles todavía.
+              </div>
+            ) : (
+              <div className="table-scroll-wrapper" style={{ maxHeight: '62vh' }}>
+                <table className="data-table" style={{ minWidth: '520px' }}>
+                  <thead>
+                    <tr>
+                      <th style={{ padding: '0.6rem 0.75rem' }}>Profesor</th>
+                      <th style={{ padding: '0.6rem 0.5rem', textAlign: 'center' }}>Siglas</th>
+                      <th style={{ padding: '0.6rem 0.6rem', textAlign: 'center' }}>Media Final</th>
+                      {analytics.orderedCampaigns.map((c) => (
+                        <th key={c.id} style={{ padding: '0.6rem 0.6rem', textAlign: 'center' }}>
+                          {c.titulo}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {analytics.teacherSummary.map((t) => {
+                      const heat = getScoreHeatmapStyle(t.mediaFinal);
+                      const trendInfo = formatDelta(t.trend);
+                      return (
+                        <tr key={t.profesorId || t.profesorNombre}>
+                          <td style={{ padding: '0.55rem 0.75rem', fontWeight: '600' }}>
+                            {t.profesorNombre}
+                          </td>
+                          <td style={{ padding: '0.55rem 0.5rem', textAlign: 'center' }}>
+                            <span className="badge">{t.profesorSiglas}</span>
+                          </td>
+                          <td style={{ padding: '0.55rem 0.6rem', textAlign: 'center' }}>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                              <span
+                                style={{
+                                  padding: '0.2rem 0.55rem',
+                                  borderRadius: '6px',
+                                  fontWeight: '800',
+                                  background: heat.background,
+                                  color: heat.color
+                                }}
+                              >
+                                {formatScore(t.mediaFinal, 2)}
+                              </span>
+                              {trendInfo && trendInfo.dir !== 'flat' && (
+                                <span
+                                  style={{
+                                    fontSize: '0.72rem',
+                                    fontWeight: '700',
+                                    color: trendInfo.dir === 'up' ? '#34d399' : '#f87171'
+                                  }}
+                                >
+                                  {trendInfo.dir === 'up' ? '▲' : '▼'} {trendInfo.text}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          {analytics.orderedCampaigns.map((c) => {
+                            const info = t.perCampaign[c.id];
+                            const dInfo = formatDelta(info?.dif);
+                            return (
+                              <td key={c.id} style={{ padding: '0.55rem 0.6rem', textAlign: 'center', fontSize: '0.86rem' }}>
+                                <strong>{formatScore(info?.notaPr, 2)}</strong>
+                                {dInfo && dInfo.dir !== 'flat' && (
+                                  <div
+                                    style={{
+                                      fontSize: '0.7rem',
+                                      color: dInfo.dir === 'up' ? '#34d399' : '#f87171',
+                                      fontWeight: '700'
+                                    }}
+                                  >
+                                    {dInfo.text}
+                                  </div>
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Tabla Resumen Cursos / Ciclos */}
+          <div className="glass-panel" style={{ padding: '1.25rem', borderRadius: '18px' }}>
+            <h2 style={{ fontSize: '1.2rem', fontWeight: '800', marginBottom: '0.35rem' }}>
+              Medias por Ciclo y Curso
+            </h2>
+            <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginBottom: '1rem' }}>
+              Media global del departamento:{' '}
+              <strong style={{ color: '#60a5fa', fontSize: '1rem' }}>
+                {formatScore(analytics.finalView.mediaGlobal, 2)}
+              </strong>
+            </p>
+
+            {analytics.courseSummary.length === 0 ? (
+              <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+                Sin datos por curso todavía.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                {analytics.courseSummary.map((cs) => {
+                  const heat = getScoreHeatmapStyle(cs.mediaFinal);
+                  const styleCycle = getCycleStyle(cs.ciclo);
+                  return (
+                    <div
+                      key={cs.cursoKey}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '0.7rem 0.9rem',
+                        borderRadius: '10px',
+                        background: 'rgba(255,255,255,0.025)',
+                        borderLeft: `3px solid ${styleCycle.border}`
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: '800', fontSize: '0.95rem' }}>{cs.cursoKey}</div>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                          {cs.groupNames.join(', ')}
+                        </div>
+                      </div>
+                      <span
+                        style={{
+                          padding: '0.3rem 0.7rem',
+                          borderRadius: '8px',
+                          fontWeight: '800',
+                          fontSize: '1rem',
+                          background: heat.background,
+                          color: heat.color
+                        }}
+                      >
+                        {formatScore(cs.mediaFinal)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ================= TAB 3: CONVOCATORIAS Y CIERRE ================= */}
+      {activeTab === 'convocatorias' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+          {analytics.orderedCampaigns.length === 0 ? (
+            <div className="glass-panel" style={{ padding: '3rem', textAlign: 'center', borderRadius: '18px' }}>
+              <ClipboardList size={44} style={{ opacity: 0.3, marginBottom: '0.75rem' }} />
+              <h2 style={{ marginBottom: '0.5rem' }}>No hay convocatorias creadas para {selectedYearObj?.nombre}</h2>
+              <p style={{ maxWidth: '520px', margin: '0 auto 1.25rem', fontSize: '0.92rem' }}>
+                Publica todas las encuestas de los módulos de tu departamento en un solo paso bajo un título común (por ejemplo, "1ª Evaluación").
+              </p>
+              <button type="button" className="btn-primary" style={{ margin: '0 auto' }} onClick={openPublishModal}>
+                <Plus size={16} /> Publicar Encuestas del Departamento
+              </button>
+            </div>
+          ) : (
+            analytics.orderedCampaigns.map((camp) => {
+              const campInsts = instances.filter((i) => i.campanaId === camp.id);
+              const totalResps = campInsts.reduce((acc, i) => acc + (i.respuestasCount || 0), 0);
+              const totalEnrolled = campInsts.reduce((acc, i) => {
+                const cnt =
+                  i.estado === 'cerrada' && i.totalAlumnosSnapshot > 0
+                    ? i.totalAlumnosSnapshot
+                    : enrolledCountByImp[i.imparticionId] ?? i.totalAlumnosSnapshot ?? 0;
+                return acc + cnt;
+              }, 0);
+              const pct = totalEnrolled > 0 ? Math.min(100, Math.round((totalResps / totalEnrolled) * 100)) : 0;
+              const isOpen = camp.estado === 'abierta';
+              const campView = analytics.campaignViews[camp.id];
+
+              return (
+                <div
+                  key={camp.id}
+                  className="glass-panel"
+                  style={{
+                    padding: '1.15rem 1.35rem',
+                    borderRadius: '16px',
+                    borderLeft: `4px solid ${isOpen ? '#10b981' : '#64748b'}`
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.85rem' }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
+                        <h2 style={{ fontSize: '1.2rem', fontWeight: '800' }}>{camp.titulo}</h2>
+                        <span
+                          className="badge"
+                          style={{
+                            background: isOpen ? 'rgba(16, 185, 129, 0.16)' : 'rgba(148, 163, 184, 0.16)',
+                            color: isOpen ? '#34d399' : '#cbd5e1',
+                            borderColor: isOpen ? 'rgba(16, 185, 129, 0.35)' : 'rgba(148, 163, 184, 0.3)',
+                            gap: '5px'
+                          }}
+                        >
+                          {isOpen ? <Unlock size={12} /> : <Lock size={12} />}
+                          {isOpen ? 'Abierta' : 'Cerrada'}
+                        </span>
+                        <span className="badge">
+                          {campInsts.length} {campInsts.length === 1 ? 'módulo' : 'módulos'}
+                        </span>
+                        {campView?.mediaGlobal !== null && (
+                          <span className="badge" style={{ color: '#60a5fa', borderColor: 'rgba(59, 130, 246, 0.35)' }}>
+                            Media: {formatScore(campView.mediaGlobal)}
+                          </span>
+                        )}
+                      </div>
+                      <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '0.3rem' }}>
+                        Curso {camp.cursoAcademicoLabel} · {totalResps} {totalResps === 1 ? 'respuesta' : 'respuestas'}
+                        {totalEnrolled > 0 ? ` de ${totalEnrolled} posibles (${pct}%)` : ''}
+                      </p>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="btn-icon"
+                        style={{ ...styles.cardActionIcon, color: '#93c5fd', background: 'rgba(59, 130, 246, 0.1)' }}
+                        title="Ver resultados de esta convocatoria en la matriz"
+                        onClick={() => {
+                          setSelectedMatrixView(camp.id);
+                          setActiveTab('matriz');
+                        }}
+                      >
+                        <FileSpreadsheet size={16} />
+                      </button>
+
+                      <button
+                        type="button"
+                        className="btn-icon"
+                        style={{ ...styles.cardActionIcon, color: '#a5b4fc', background: 'rgba(99, 102, 241, 0.12)' }}
+                        title="Editar convocatoria y seleccionar módulos uno a uno"
+                        onClick={() => openEditCampaignModal(camp)}
+                      >
+                        <Edit2 size={16} />
+                      </button>
+
+                      {isOpen ? (
+                        <button
+                          type="button"
+                          className="btn-icon"
+                          style={{ ...styles.cardActionIcon, color: '#fbbf24', background: 'rgba(245, 158, 11, 0.12)' }}
+                          title="Cerrar convocatoria (impide nuevas respuestas)"
+                          onClick={() =>
+                            setCampaignActionModal({ isOpen: true, type: 'close', campaign: camp })
+                          }
+                        >
+                          <Lock size={16} />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn-icon"
+                          style={{ ...styles.cardActionIcon, color: '#34d399', background: 'rgba(16, 185, 129, 0.12)' }}
+                          title="Reabrir convocatoria"
+                          onClick={() =>
+                            setCampaignActionModal({ isOpen: true, type: 'reopen', campaign: camp })
+                          }
+                        >
+                          <Unlock size={16} />
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        className="btn-delete"
+                        style={{ width: '34px', height: '34px', minWidth: '34px', minHeight: '34px' }}
+                        title="Eliminar convocatoria"
+                        onClick={() =>
+                          setCampaignActionModal({ isOpen: true, type: 'delete', campaign: camp })
+                        }
+                      >
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <polyline points="3 6 5 6 21 6"></polyline>
+                          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Barra de participación global de la convocatoria */}
+                  <div style={{ marginTop: '1rem' }}>
+                    <div style={{ width: '100%', height: '8px', borderRadius: '6px', background: 'rgba(255,255,255,0.06)', overflow: 'hidden' }}>
+                      <div
+                        style={{
+                          height: '100%',
+                          width: `${pct}%`,
+                          background: isOpen
+                            ? 'linear-gradient(90deg, #10b981, #34d399)'
+                            : 'linear-gradient(90deg, #64748b, #94a3b8)',
+                          transition: 'width 0.3s'
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* ================= TAB 4: PLANTILLA DE ENCUESTA ================= */}
+      {activeTab === 'plantillas' && (
+        <div className="glass-panel" style={{ padding: '1.5rem', borderRadius: '18px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem', marginBottom: '1.25rem' }}>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+                <h2 style={{ fontSize: '1.3rem', fontWeight: '800' }}>{activeTemplate.nombre}</h2>
+                <span className="badge" style={{ background: 'rgba(16, 185, 129, 0.15)', color: '#34d399', borderColor: 'rgba(16, 185, 129, 0.35)' }}>
+                  Activa por defecto
+                </span>
+              </div>
+              <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)', marginTop: '0.3rem' }}>
+                {activeTemplate.descripcion}
+              </p>
+            </div>
+            <span className="badge" style={{ color: '#93c5fd', borderColor: 'rgba(59, 130, 246, 0.3)' }}>
+              Escala {activeTemplate.scaleMin}–{activeTemplate.scaleMax} → Ponderada 0–10
+            </span>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '1rem' }}>
+            {(activeTemplate.sections || []).map((sec) => (
+              <div
+                key={sec.id}
+                style={{
+                  padding: '1rem',
+                  borderRadius: '12px',
+                  background: 'rgba(255,255,255,0.025)',
+                  borderLeft: `3px solid ${sec.accentColor || '#6366f1'}`
+                }}
+              >
+                <div style={{ fontWeight: '800', fontSize: '0.9rem', marginBottom: '0.2rem' }}>
+                  {sec.title}
+                </div>
+                <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)', marginBottom: '0.75rem' }}>
+                  {sec.scaleHint}
+                  {sec.isProfessorScore ? ' · Calcula Nota PR' : ''}
+                </div>
+                <ul style={{ margin: 0, paddingLeft: '1.1rem', display: 'flex', flexDirection: 'column', gap: '0.4rem', fontSize: '0.84rem', color: '#e2e8f0' }}>
+                  {sec.questions.map((q) => (
+                    <li key={q.id}>
+                      <strong>{q.shortLabel}:</strong> {q.label}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+
+          <div style={{ marginTop: '1.25rem', padding: '1rem', borderRadius: '12px', background: 'rgba(139, 92, 246, 0.08)', border: '1px solid rgba(139, 92, 246, 0.25)' }}>
+            <h3 style={{ fontSize: '0.95rem', fontWeight: '800', color: '#c4b5fd', marginBottom: '0.5rem' }}>
+              Preguntas Abiertas (Privadas y anónimas solo para el profesor)
+            </h3>
+            <ul style={{ margin: 0, paddingLeft: '1.1rem', display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.85rem', color: '#e2e8f0' }}>
+              {(activeTemplate.openQuestions || []).map((oq) => (
+                <li key={oq.id}>{oq.label}</li>
+              ))}
+            </ul>
+          </div>
+
+          <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '1rem', fontStyle: 'italic' }}>
+            La arquitectura de plantillas en Firestore (`encuesta_plantillas`) ya soporta múltiples encuestas distintas para añadir un editor visual de plantillas en la siguiente iteración.
+          </p>
+        </div>
+      )}
+
+      {/* ================= MODAL: CREAR / EDITAR CONVOCATORIA Y MÓDULOS ================= */}
+      <Modal
+        isOpen={publishModal.isOpen}
+        onClose={() => setPublishModal((p) => ({ ...p, isOpen: false, editingCampaign: null }))}
+        title={
+          publishModal.editingCampaign
+            ? `Editar Convocatoria: ${publishModal.editingCampaign.titulo}`
+            : 'Publicar Nueva Convocatoria de Encuestas'
+        }
+        maxWidth="760px"
+        footer={
+          <div style={{ display: 'flex', gap: '0.75rem', width: '100%', alignItems: 'center' }}>
+            <span style={{ flex: 1, fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+              <strong style={{ color: 'var(--accent-primary)' }}>{publishModal.selectedImpIds.size}</strong>{' '}
+              {publishModal.selectedImpIds.size === 1 ? 'módulo seleccionado' : 'módulos seleccionados'}
+            </span>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setPublishModal((p) => ({ ...p, isOpen: false, editingCampaign: null }))}
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              form="publishCampaignForm"
+              className="btn-primary"
+              disabled={isProcessing || publishModal.selectedImpIds.size === 0 || !publishModal.titulo.trim()}
+            >
+              {isProcessing
+                ? 'Guardando...'
+                : publishModal.editingCampaign
+                ? `Guardar (${publishModal.selectedImpIds.size} ${publishModal.selectedImpIds.size === 1 ? 'módulo' : 'módulos'})`
+                : `Publicar ${publishModal.selectedImpIds.size} ${publishModal.selectedImpIds.size === 1 ? 'encuesta' : 'encuestas'}`}
+            </button>
+          </div>
+        }
+      >
+        <form id="publishCampaignForm" onSubmit={handlePublishCampaign} style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '1rem' }}>
+            <div>
+              <label style={styles.formLabel}>Título de la convocatoria</label>
+              <input
+                type="text"
+                className="input-field"
+                value={publishModal.titulo}
+                onChange={(e) => setPublishModal((p) => ({ ...p, titulo: e.target.value }))}
+                placeholder="Ej: 1ª Evaluación"
+                required
+                autoFocus
+              />
+              {!publishModal.editingCampaign && (
+                <div style={{ display: 'flex', gap: '0.4rem', marginTop: '0.4rem', flexWrap: 'wrap' }}>
+                  {['1ª Evaluación', '2ª Evaluación', '3ª Evaluación / Final'].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setPublishModal((p) => ({ ...p, titulo: preset }))}
+                      style={styles.presetChip}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label style={styles.formLabel}>Plantilla de encuesta</label>
+              <select
+                className="input-field"
+                value={publishModal.plantillaId}
+                disabled={!!publishModal.editingCampaign}
+                onChange={(e) => setPublishModal((p) => ({ ...p, plantillaId: e.target.value }))}
+              >
+                {templates.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Selección individual o por grupo de módulos del departamento */}
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+              <label style={{ ...styles.formLabel, marginBottom: 0 }}>
+                Módulos incluidos ({selectedYearObj?.nombre})
+              </label>
+              <div style={{ display: 'flex', gap: '0.5rem' }}>
+                <button
+                  type="button"
+                  style={styles.linkBtn}
+                  onClick={() =>
+                    setPublishModal((p) => ({
+                      ...p,
+                      selectedImpIds: new Set(assignments.map((a) => a.id))
+                    }))
+                  }
+                >
+                  Seleccionar todos
+                </button>
+                <span style={{ color: 'var(--border-color)' }}>|</span>
+                <button
+                  type="button"
+                  style={styles.linkBtn}
+                  onClick={() =>
+                    setPublishModal((p) => ({
+                      ...p,
+                      selectedImpIds: new Set(p.lockedImpIds)
+                    }))
+                  }
+                >
+                  Ninguno
+                </button>
+              </div>
+            </div>
+
+            {publishModal.editingCampaign && publishModal.lockedImpIds.size > 0 && (
+              <p style={{ fontSize: '0.76rem', color: '#fbbf24', marginBottom: '0.5rem' }}>
+                Los módulos con candado ya tienen respuestas de alumnos y no se pueden desmarcar.
+              </p>
+            )}
+
+            {assignments.length === 0 ? (
+              <div style={{ padding: '1rem', borderRadius: '10px', background: 'rgba(245, 158, 11, 0.1)', color: '#fbbf24', fontSize: '0.86rem' }}>
+                No hay imparticiones registradas en tu departamento para el curso seleccionado.
+              </div>
+            ) : (
+              <div style={{ maxHeight: '320px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.75rem', paddingRight: '4px' }}>
+                {assignmentsByGroup.map(([grpName, mods]) => {
+                  const allChecked = mods.every((m) => publishModal.selectedImpIds.has(m.id));
+                  return (
+                    <div
+                      key={grpName}
+                      style={{
+                        padding: '0.75rem',
+                        borderRadius: '10px',
+                        background: 'rgba(255,255,255,0.025)',
+                        border: '1px solid var(--border-color)'
+                      }}
+                    >
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: '800', marginBottom: '0.5rem', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={allChecked}
+                          onChange={() => togglePublishGroup(grpName)}
+                        />
+                        <span>{grpName}</span>
+                        <span style={{ fontSize: '0.76rem', fontWeight: '500', color: 'var(--text-secondary)' }}>
+                          ({mods.length} {mods.length === 1 ? 'módulo' : 'módulos'})
+                        </span>
+                      </label>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: '0.4rem', paddingLeft: '1.25rem' }}>
+                        {mods.map((m) => {
+                          const cnt = enrolledCountByImp[m.id] || 0;
+                          const isLockedMod = publishModal.lockedImpIds.has(m.id);
+                          return (
+                            <label
+                              key={m.id}
+                              title={isLockedMod ? 'Este módulo ya tiene respuestas y no se puede desmarcar' : `${m.asignaturaNombre} (${cnt} alumnos)`}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                fontSize: '0.82rem',
+                                cursor: isLockedMod ? 'not-allowed' : 'pointer',
+                                padding: '0.25rem 0.4rem',
+                                borderRadius: '6px',
+                                opacity: isLockedMod ? 0.85 : 1,
+                                background: publishModal.selectedImpIds.has(m.id)
+                                  ? 'rgba(16, 185, 129, 0.08)'
+                                  : 'transparent'
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={publishModal.selectedImpIds.has(m.id)}
+                                disabled={isLockedMod}
+                                onChange={() => togglePublishAssignment(m.id)}
+                              />
+                              <strong style={{ color: '#a5b4fc' }}>{m.asignaturaSigla}</strong>
+                              <span style={{ color: 'var(--text-secondary)', fontSize: '0.74rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                ({cnt} alu.)
+                              </span>
+                              {isLockedMod && (
+                                <Lock size={11} color="#fbbf24" />
+                              )}
+                              {cnt === 0 && !isLockedMod && (
+                                <AlertTriangle size={12} color="#fbbf24" title="Grupo sin alumnos cargados aún" />
+                              )}
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </form>
+      </Modal>
+
+      {/* ================= MODAL: DRILLDOWN DE UN MÓDULO (SOLO MÉTRICAS) ================= */}
+      <Modal
+        isOpen={!!drilldownCol}
+        onClose={() => setDrilldownCol(null)}
+        title={
+          drilldownCol
+            ? `${drilldownCol.asignaturaSigla} — ${drilldownCol.asignaturaNombre} (${drilldownCol.grupoNombre})`
+            : ''
+        }
+        maxWidth="700px"
+      >
+        {drilldownCol && (
+          <div>
+            <p style={{ fontSize: '0.88rem', marginBottom: '1rem' }}>
+              Profesor/a: <strong style={{ color: 'var(--text-primary)' }}>{drilldownCol.profesorNombre}</strong>{' '}
+              ({drilldownCol.profesorSiglas})
+            </p>
+
+            <div style={{ overflowX: 'auto' }}>
+              <table className="data-table" style={{ minWidth: '480px' }}>
+                <thead>
+                  <tr>
+                    <th style={{ padding: '0.5rem' }}>Ítem</th>
+                    <th style={{ padding: '0.5rem', textAlign: 'center' }}>FINAL</th>
+                    {analytics.orderedCampaigns.map((c) => (
+                      <th key={c.id} style={{ padding: '0.5rem', textAlign: 'center' }}>
+                        {c.titulo}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr style={{ background: 'rgba(99, 102, 241, 0.08)' }}>
+                    <td style={{ padding: '0.5rem', fontWeight: '800' }}>NOTA GLOBAL</td>
+                    <td style={{ padding: '0.5rem', textAlign: 'center', fontWeight: '800' }}>
+                      {formatScore(analytics.finalView.metricsByImp[drilldownCol.imparticionId]?.nota)}
+                    </td>
+                    {analytics.orderedCampaigns.map((c) => (
+                      <td key={c.id} style={{ padding: '0.5rem', textAlign: 'center', fontWeight: '700' }}>
+                        {formatScore(analytics.campaignViews[c.id]?.metricsByImp[drilldownCol.imparticionId]?.nota)}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr style={{ background: 'rgba(59, 130, 246, 0.08)' }}>
+                    <td style={{ padding: '0.5rem', fontWeight: '800', color: '#93c5fd' }}>Nota PR</td>
+                    <td style={{ padding: '0.5rem', textAlign: 'center', fontWeight: '800', color: '#93c5fd' }}>
+                      {formatScore(analytics.finalView.metricsByImp[drilldownCol.imparticionId]?.notaPr)}
+                    </td>
+                    {analytics.orderedCampaigns.map((c) => (
+                      <td key={c.id} style={{ padding: '0.5rem', textAlign: 'center', fontWeight: '700', color: '#93c5fd' }}>
+                        {formatScore(analytics.campaignViews[c.id]?.metricsByImp[drilldownCol.imparticionId]?.notaPr)}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td style={{ padding: '0.5rem', color: 'var(--text-secondary)' }}>Participación</td>
+                    <td style={{ padding: '0.5rem', textAlign: 'center', fontSize: '0.82rem' }}>
+                      {formatPercent(analytics.finalView.metricsByImp[drilldownCol.imparticionId]?.participacion)}
+                    </td>
+                    {analytics.orderedCampaigns.map((c) => {
+                      const m = analytics.campaignViews[c.id]?.metricsByImp[drilldownCol.imparticionId];
+                      return (
+                        <td key={c.id} style={{ padding: '0.5rem', textAlign: 'center', fontSize: '0.82rem' }}>
+                          {formatPercent(m?.participacion)} ({m?.participantes || 0}/{m?.totalAlumnos || 0})
+                        </td>
+                      );
+                    })}
+                  </tr>
+                  {closedQuestions.map((q) => (
+                    <tr key={q.id}>
+                      <td style={{ padding: '0.4rem 0.5rem', fontSize: '0.84rem' }}>{q.shortLabel}</td>
+                      <td style={{ padding: '0.4rem 0.5rem', textAlign: 'center', fontWeight: '700' }}>
+                        {formatScore(
+                          analytics.finalView.metricsByImp[drilldownCol.imparticionId]?.itemScores?.[q.id]
+                        )}
+                      </td>
+                      {analytics.orderedCampaigns.map((c) => {
+                        const val =
+                          analytics.campaignViews[c.id]?.metricsByImp[drilldownCol.imparticionId]
+                            ?.itemScores?.[q.id];
+                        return (
+                          <td key={c.id} style={{ padding: '0.4rem 0.5rem', textAlign: 'center', fontSize: '0.84rem' }}>
+                            {formatScore(val)}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* ================= MODAL: CONFIRMAR ACCIÓN DE CONVOCATORIA ================= */}
+      <Modal
+        isOpen={campaignActionModal.isOpen}
+        onClose={() => setCampaignActionModal({ isOpen: false, type: null, campaign: null })}
+        title={
+          campaignActionModal.type === 'close'
+            ? 'Cerrar Convocatoria'
+            : campaignActionModal.type === 'reopen'
+            ? 'Reabrir Convocatoria'
+            : 'Eliminar Convocatoria'
+        }
+        footer={
+          <div style={{ display: 'flex', gap: '0.75rem', width: '100%' }}>
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ flex: 1 }}
+              onClick={() => setCampaignActionModal({ isOpen: false, type: null, campaign: null })}
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              style={{
+                flex: 1,
+                background:
+                  campaignActionModal.type === 'delete'
+                    ? '#ef4444'
+                    : campaignActionModal.type === 'close'
+                    ? '#f59e0b'
+                    : undefined
+              }}
+              disabled={isProcessing}
+              onClick={executeCampaignAction}
+            >
+              {isProcessing ? 'Procesando...' : 'Confirmar'}
+            </button>
+          </div>
+        }
+      >
+        {campaignActionModal.type === 'close' && (
+          <p>
+            Al cerrar <strong>{campaignActionModal.campaign?.titulo}</strong>, ningún alumno podrá enviar nuevas respuestas en las encuestas de esta convocatoria. Podrás reabrirla más adelante si fuera necesario.
+          </p>
+        )}
+        {campaignActionModal.type === 'reopen' && (
+          <p>
+            Al reabrir <strong>{campaignActionModal.campaign?.titulo}</strong>, los alumnos que aún no la hayan contestado volverán a verla disponible en su portal.
+          </p>
+        )}
+        {campaignActionModal.type === 'delete' && (
+          <p style={{ color: '#fca5a5' }}>
+            ¿Seguro que deseas eliminar permanentemente <strong>{campaignActionModal.campaign?.titulo}</strong> junto con todas sus respuestas y estadísticas? Esta acción no se puede deshacer.
+          </p>
+        )}
+      </Modal>
+    </div>
+  );
+}
+
+const styles = {
+  header: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '0.85rem',
+    marginBottom: '1.15rem'
+  },
+  title: {
+    fontSize: '1.85rem',
+    fontWeight: '800',
+    background: 'linear-gradient(135deg, #fff 0%, #6ee7b7 100%)',
+    WebkitBackgroundClip: 'text',
+    WebkitTextFillColor: 'transparent',
+    marginBottom: '0.15rem',
+    lineHeight: '1.15'
+  },
+  subtitle: {
+    color: 'var(--text-secondary)',
+    fontSize: '0.86rem'
+  },
+  headerToolbar: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '0.5rem',
+    flexWrap: 'nowrap'
+  },
+  yearSelect: {
+    height: '36px',
+    padding: '0 2.1rem 0 0.75rem',
+    minWidth: '122px',
+    width: 'auto',
+    fontSize: '0.84rem',
+    borderRadius: '9px'
+  },
+  toolbarIconBtn: {
+    width: '36px',
+    height: '36px',
+    minWidth: '36px',
+    minHeight: '36px',
+    borderRadius: '9px',
+    background: 'rgba(255,255,255,0.04)',
+    border: '1px solid var(--border-color)',
+    color: 'var(--text-primary)'
+  },
+  publishBtn: {
+    height: '36px',
+    padding: '0 0.95rem',
+    fontSize: '0.84rem',
+    fontWeight: '600',
+    gap: '5px',
+    borderRadius: '9px',
+    whiteSpace: 'nowrap'
+  },
+  cardActionIcon: {
+    width: '34px',
+    height: '34px',
+    minWidth: '34px',
+    minHeight: '34px',
+    borderRadius: '9px',
+    border: '1px solid rgba(255,255,255,0.08)'
+  },
+  formLabel: {
+    display: 'block',
+    fontSize: '0.84rem',
+    fontWeight: '600',
+    color: 'var(--text-secondary)',
+    marginBottom: '0.35rem'
+  },
+  tabsWrapper: {
+    marginBottom: '1.15rem',
+    overflowX: 'auto',
+    paddingBottom: '2px'
+  },
+  tabsBar: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '4px',
+    padding: '4px',
+    borderRadius: '12px',
+    background: 'rgba(255,255,255,0.03)',
+    border: '1px solid var(--border-color)'
+  },
+  tabBtn: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '6px',
+    padding: '0.45rem 0.85rem',
+    borderRadius: '8px',
+    background: 'transparent',
+    border: '1px solid transparent',
+    color: 'var(--text-secondary)',
+    cursor: 'pointer',
+    fontWeight: '600',
+    fontSize: '0.82rem',
+    fontFamily: 'inherit',
+    whiteSpace: 'nowrap',
+    transition: 'all 0.18s ease'
+  },
+  tabBtnActive: {
+    background: 'rgba(16, 185, 129, 0.18)',
+    border: '1px solid rgba(16, 185, 129, 0.45)',
+    color: '#fff'
+  },
+  evalPill: {
+    padding: '0.45rem 0.9rem',
+    borderRadius: '8px',
+    background: 'rgba(255,255,255,0.04)',
+    border: '1px solid var(--border-color)',
+    color: 'var(--text-secondary)',
+    cursor: 'pointer',
+    fontWeight: '600',
+    fontSize: '0.82rem',
+    fontFamily: 'inherit'
+  },
+  evalPillActive: {
+    background: 'rgba(16, 185, 129, 0.2)',
+    border: '1px solid #10b981',
+    color: '#fff'
+  },
+  matrixScrollWrapper: {
+    overflowX: 'auto',
+    overflowY: 'auto',
+    maxHeight: '68vh',
+    borderRadius: '12px',
+    border: '1px solid var(--border-color)'
+  },
+  matrixTable: {
+    borderCollapse: 'separate',
+    borderSpacing: 0,
+    width: 'max-content',
+    minWidth: '100%',
+    fontSize: '0.78rem'
+  },
+  stickyCorner: {
+    position: 'sticky',
+    left: 0,
+    top: 0,
+    zIndex: 20,
+    textAlign: 'center',
+    padding: '0.4rem 0.6rem',
+    borderBottom: '1px solid rgba(255,255,255,0.1)',
+    borderRight: '2px solid rgba(255,255,255,0.15)',
+    minWidth: '165px'
+  },
+  matrixGroupTh: {
+    position: 'sticky',
+    top: 0,
+    zIndex: 10,
+    padding: '0.4rem 0.5rem',
+    textAlign: 'center',
+    fontWeight: '800',
+    fontSize: '0.78rem',
+    borderBottom: '1px solid rgba(255,255,255,0.12)',
+    whiteSpace: 'nowrap'
+  },
+  matrixModTh: {
+    position: 'sticky',
+    top: '30px',
+    zIndex: 10,
+    padding: '0.45rem 0.35rem',
+    textAlign: 'center',
+    background: '#13172a',
+    color: '#f8fafc',
+    fontWeight: '800',
+    fontSize: '0.74rem',
+    borderBottom: '2px solid rgba(255,255,255,0.14)',
+    minWidth: '52px',
+    whiteSpace: 'nowrap'
+  },
+  stickyLabel: {
+    position: 'sticky',
+    left: 0,
+    zIndex: 12,
+    padding: '0.38rem 0.65rem',
+    textAlign: 'right',
+    borderBottom: '1px solid rgba(255,255,255,0.06)',
+    borderRight: '2px solid rgba(255,255,255,0.15)',
+    whiteSpace: 'nowrap'
+  },
+  stickySectionCol: {
+    position: 'sticky',
+    left: 0,
+    zIndex: 12,
+    width: '62px',
+    minWidth: '62px',
+    padding: '0.35rem 0.35rem',
+    borderBottom: '1px solid rgba(255,255,255,0.08)',
+    borderRight: '1px solid rgba(255,255,255,0.08)',
+    whiteSpace: 'nowrap'
+  },
+  stickyItemCol: {
+    position: 'sticky',
+    left: '62px',
+    zIndex: 12,
+    width: '105px',
+    minWidth: '105px',
+    padding: '0.35rem 0.55rem',
+    borderBottom: '1px solid rgba(255,255,255,0.06)',
+    borderRight: '2px solid rgba(255,255,255,0.15)',
+    whiteSpace: 'nowrap'
+  },
+  matrixCell: {
+    padding: '0.35rem 0.3rem',
+    textAlign: 'center',
+    borderBottom: '1px solid rgba(255,255,255,0.05)',
+    borderRight: '1px solid rgba(255,255,255,0.04)',
+    whiteSpace: 'nowrap',
+    fontVariantNumeric: 'tabular-nums'
+  },
+  matrixSummaryCell: {
+    padding: '0.45rem 0.5rem',
+    textAlign: 'center',
+    fontWeight: '800',
+    fontSize: '0.82rem',
+    background: 'rgba(255,255,255,0.03)',
+    borderBottom: '1px solid rgba(255,255,255,0.08)'
+  },
+  presetChip: {
+    padding: '0.2rem 0.55rem',
+    borderRadius: '6px',
+    background: 'rgba(255,255,255,0.05)',
+    border: '1px solid var(--border-color)',
+    color: 'var(--text-secondary)',
+    cursor: 'pointer',
+    fontSize: '0.74rem',
+    fontFamily: 'inherit'
+  },
+  linkBtn: {
+    background: 'none',
+    border: 'none',
+    color: 'var(--accent-primary)',
+    cursor: 'pointer',
+    fontSize: '0.8rem',
+    fontWeight: '600',
+    padding: 0,
+    fontFamily: 'inherit'
+  }
+};

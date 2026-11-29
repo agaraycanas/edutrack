@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { auth, db } from '../../config/firebase';
 import { 
   sendSignInLinkToEmail, 
@@ -10,7 +10,7 @@ import {
   verifyPasswordResetCode,
   confirmPasswordReset
 } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, getDoc, collection, query, where, getDocs, limit } from 'firebase/firestore';
 
 export default function Login() {
   const [authMode, setAuthMode] = useState('magic_link'); // 'magic_link' (default) | 'password' | 'reset_password' | 'set_new_password'
@@ -137,14 +137,23 @@ export default function Login() {
         return;
       }
 
-      // Redirección según perfil existente
+      // Redirección según perfil existente (profesor/staff vs alumno)
       const docRef = doc(db, 'usuarios', result.user.uid);
       const docSnap = await getDoc(docRef);
       
       if (docSnap.exists()) {
         navigate('/home');
       } else {
-        navigate('/register');
+        // Comprobar si pertenece a algún listado de alumnos para redirigirlo a /encuestas
+        const [stGroupSnap, stExtraSnap] = await Promise.all([
+          getDocs(query(collection(db, 'ies_grupos_alumnos'), where('email', '==', cleanEmail), limit(1))),
+          getDocs(query(collection(db, 'ies_imparticion_alumnos'), where('extraEmails', 'array-contains', cleanEmail), limit(1)))
+        ]);
+        if (!stGroupSnap.empty || !stExtraSnap.empty) {
+          navigate('/encuestas');
+        } else {
+          navigate('/register');
+        }
       }
     } catch (err) {
       console.error("Error al validar enlace:", err);
@@ -762,10 +771,29 @@ export default function Login() {
             </form>
           )}
 
-          <div style={{ marginTop: '1.5rem', textAlign: 'center' }}>
+          <div style={{ marginTop: '1.5rem', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
             <span style={{ fontSize: '0.82rem', color: 'var(--accent-primary)', fontWeight: '600' }}>
               Válido exclusivamente para cuentas @educa.madrid.org
             </span>
+            <Link
+              to="/encuestas"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '6px',
+                padding: '0.6rem 1rem',
+                borderRadius: '10px',
+                background: 'rgba(249, 115, 22, 0.12)',
+                border: '1px solid rgba(249, 115, 22, 0.3)',
+                color: '#fb923c',
+                fontSize: '0.85rem',
+                fontWeight: '600',
+                textDecoration: 'none'
+              }}
+            >
+              ¿Eres alumno? Acceder a Encuestas de Calidad →
+            </Link>
           </div>
         </div>
       </div>

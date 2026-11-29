@@ -338,123 +338,127 @@ export default function Home() {
           }
         }
       `}</style>
-      <div className="glass-panel" style={{ marginBottom: '2rem', padding: '2.5rem', borderLeft: '6px solid var(--accent-primary)', position: 'relative', overflow: 'hidden' }}>
-        <div style={{ position: 'relative', zIndex: 1 }}>
-          <p style={{ color: 'var(--text-secondary)', fontSize: '0.8rem', marginBottom: '0.75rem', textTransform: 'uppercase', letterSpacing: '2px', fontWeight: '700' }}>
-            Estado de hoy
-          </p>
-          <h1 style={{ fontSize: '2.8rem', fontWeight: '900', marginBottom: '1.5rem', letterSpacing: '-1px' }}>{capitalizedDate}</h1>
+      <div className="glass-panel" style={{ marginBottom: '1.25rem', padding: '1rem 1.35rem', borderLeft: '5px solid var(--accent-primary)', position: 'relative', overflow: 'hidden', borderRadius: '16px' }}>
+        <div style={{ position: 'relative', zIndex: 1, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+          <div style={{ minWidth: 0 }}>
+            <p style={{ color: 'var(--text-secondary)', fontSize: '0.68rem', marginBottom: '0.2rem', textTransform: 'uppercase', letterSpacing: '1.5px', fontWeight: '700' }}>
+              Estado de hoy
+            </p>
+            <h1 style={{ fontSize: 'clamp(1.1rem, 2vw, 1.65rem)', fontWeight: '800', margin: 0, letterSpacing: '-0.3px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {capitalizedDate}
+            </h1>
+          </div>
           
-          <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', flexShrink: 0 }}>
             {status.isWeekend && (
-              <span className="badge" style={{ background: 'rgba(255,255,255,0.05)', color: 'var(--text-secondary)', padding: '0.6rem 1.2rem', fontSize: '0.9rem' }}>
+              <span className="badge" style={{ background: 'rgba(255,255,255,0.05)', color: 'var(--text-secondary)', padding: '0.35rem 0.75rem', fontSize: '0.78rem' }}>
                 Fin de semana
               </span>
             )}
             {status.isHoliday && (
-              <span className="badge" style={{ background: 'rgba(239, 68, 68, 0.15)', color: '#ff6b6b', border: '1px solid rgba(239, 68, 68, 0.3)', padding: '0.6rem 1.2rem', fontSize: '0.9rem', fontWeight: '700' }}>
+              <span className="badge" style={{ background: 'rgba(239, 68, 68, 0.15)', color: '#ff6b6b', border: '1px solid rgba(239, 68, 68, 0.3)', padding: '0.35rem 0.75rem', fontSize: '0.78rem', fontWeight: '700' }}>
                 Festivo: {status.holidayName}
               </span>
             )}
             {status.isAbsence && (
-              <span className="badge" style={{ background: 'rgba(245, 158, 11, 0.15)', color: '#fbbf24', border: '1px solid rgba(245, 158, 11, 0.3)', padding: '0.6rem 1.2rem', fontSize: '0.9rem', fontWeight: '700' }}>
-                Ausencia registrada: {status.absenceReason}
+              <span className="badge" style={{ background: 'rgba(245, 158, 11, 0.15)', color: '#fbbf24', border: '1px solid rgba(245, 158, 11, 0.3)', padding: '0.35rem 0.75rem', fontSize: '0.78rem', fontWeight: '700' }}>
+                Ausencia: {status.absenceReason}
               </span>
             )}
             {!status.isHoliday && !status.isAbsence && !status.isWeekend && (
-              <span className="badge" style={{ background: 'rgba(16, 185, 129, 0.15)', color: '#34d399', border: '1px solid rgba(16, 185, 129, 0.3)', padding: '0.6rem 1.2rem', fontSize: '0.9rem', fontWeight: '700' }}>
+              <span className="badge" style={{ background: 'rgba(16, 185, 129, 0.15)', color: '#34d399', border: '1px solid rgba(16, 185, 129, 0.3)', padding: '0.35rem 0.75rem', fontSize: '0.78rem', fontWeight: '700' }}>
                 Día lectivo normal
               </span>
             )}
           </div>
         </div>
-        <div style={{ position: 'absolute', top: '-20%', right: '-10%', width: '400px', height: '400px', background: 'radial-gradient(circle, var(--accent-primary) 0%, transparent 70%)', opacity: 0.05, filter: 'blur(40px)', pointerEvents: 'none' }}></div>
+        <div style={{ position: 'absolute', top: '-20%', right: '-10%', width: '320px', height: '320px', background: 'radial-gradient(circle, var(--accent-primary) 0%, transparent 70%)', opacity: 0.05, filter: 'blur(40px)', pointerEvents: 'none' }}></div>
       </div>
 
-      <h2 style={{ marginBottom: '2rem', fontSize: '1.8rem', fontWeight: '800', letterSpacing: '-0.5px' }}>Panel de Control</h2>
+      <h2 style={{ marginBottom: '1rem', fontSize: '1.35rem', fontWeight: '800', letterSpacing: '-0.3px' }}>Panel de Control</h2>
       
       {activeRole === 'profesor' && (
-        <div style={styles.grid}>
+        <div style={styles.profGrid}>
           {dashboardData.imparticiones.length === 0 ? (
-            <div className="glass-panel" style={{ padding: '3rem', textAlign: 'center', gridColumn: '1 / -1' }}>
-              <p style={{ color: 'var(--text-secondary)', fontSize: '1.1rem' }}>No tienes imparticiones asignadas actualmente.</p>
+            <div className="glass-panel" style={{ padding: '2.5rem', textAlign: 'center', gridColumn: '1 / -1' }}>
+              <p style={{ color: 'var(--text-secondary)', fontSize: '1rem' }}>No tienes imparticiones asignadas actualmente.</p>
             </div>
           ) : (
             dashboardData.imparticiones.map(imp => (
               <div key={imp.id} className="glass-panel card-hover" style={styles.card} onClick={() => navigate(`/profesor/programaciones/${imp.id}/seguimiento`)}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
                   <span style={styles.siglaBadge}>{imp.asignaturaSigla}</span>
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
-                    <span style={{ fontSize: '1.2rem', color: 'var(--text-secondary)', fontWeight: '700' }}>{imp.grupoNombre}</span>
-                    <span style={{ fontSize: '0.65rem', color: 'var(--text-secondary)', background: 'rgba(255,255,255,0.05)', padding: '2px 6px', borderRadius: '4px', textTransform: 'uppercase' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '2px', minWidth: 0 }}>
+                    <span style={{ fontSize: '0.95rem', color: 'var(--text-secondary)', fontWeight: '700' }}>{imp.grupoNombre}</span>
+                    <span style={{ fontSize: '0.6rem', color: 'var(--text-secondary)', background: 'rgba(255,255,255,0.05)', padding: '1px 5px', borderRadius: '4px', textTransform: 'uppercase', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {imp.departamento || 'Sin Dept.'}
                     </span>
                   </div>
                 </div>
-                <h3 style={styles.cardTitle}>{imp.asignaturaNombre}</h3>
+                <h3 style={{ ...styles.cardTitle, fontSize: '0.78rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={imp.asignaturaNombre}>
+                  {imp.asignaturaNombre}
+                </h3>
                 
-                <div style={{ margin: '1rem 0' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: '0.4rem' }}>
-                    <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '1px', margin: 0 }}>
-                      {imp.temaRealActual ? 'Tema Actual' : 'Tema Teórico Actual'}
-                    </p>
-                  </div>
-                  <p style={{ fontWeight: '700', fontSize: '1.1rem', color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={imp.temaRealActual?.nombre || imp.temaActual}>
+                <div style={{ margin: '0.45rem 0' }}>
+                  <p style={{ fontSize: '0.65rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.8px', margin: '0 0 2px 0' }}>
+                    {imp.temaRealActual ? 'Tema Actual' : 'Tema Teórico Actual'}
+                  </p>
+                  <p style={{ fontWeight: '700', fontSize: '0.92rem', color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={imp.temaRealActual?.nombre || imp.temaActual}>
                     {imp.temaRealActual?.nombre || imp.temaActual}
                   </p>
                 </div>
 
-                <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
                   <div>
-                    <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.5px', fontWeight: '700' }}>
+                    <span style={{ fontSize: '0.65rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.5px', fontWeight: '700' }}>
                       Progreso:
                     </span>
                     
                     {/* Tema actual */}
-                    <div style={{ marginTop: '0.5rem' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.85rem', gap: '0.5rem' }}>
+                    <div style={{ marginTop: '0.3rem' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.76rem', gap: '0.4rem' }}>
                         <span 
-                          style={{ color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                          style={{ color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}
                           title={`Tema actual (${imp.temaRealActual?.nombre || imp.temaActual || 'No iniciado'})`}
                         >
-                          Tema actual ({imp.temaRealActual?.nombre || imp.temaActual || 'No iniciado'}):
+                          Actual ({imp.temaRealActual?.nombre || imp.temaActual || 'No iniciado'})
                         </span>
-                        <span style={{ fontWeight: '900', color: 'var(--accent-primary)', fontSize: '1.05rem', flexShrink: 0 }}>
+                        <span style={{ fontWeight: '800', color: 'var(--accent-primary)', fontSize: '0.85rem', flexShrink: 0 }}>
                           {imp.temaRealActual ? (imp.temaRealActual.progreso ?? 0) : (imp.progresoTema ?? 0)}%
                         </span>
                       </div>
-                      <div style={{ ...styles.progressBarBg, height: '6px', margin: '4px 0 0.5rem 0' }}>
+                      <div style={{ ...styles.progressBarBg, height: '5px', margin: '3px 0 0.35rem 0' }}>
                         <div style={{ ...styles.progressBarFill, width: `${Math.min(100, Math.max(0, imp.temaRealActual ? (imp.temaRealActual.progreso ?? 0) : (imp.progresoTema ?? 0)))}%` }} />
                       </div>
                     </div>
 
                     {/* Tema teórico */}
                     <div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.85rem', gap: '0.5rem' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.76rem', gap: '0.4rem' }}>
                         <span 
-                          style={{ color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                          style={{ color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}
                           title={`Tema teórico (${imp.temaActual || 'No iniciado'})`}
                         >
-                          Tema teórico ({imp.temaActual || 'No iniciado'}):
+                          Teórico ({imp.temaActual || 'No iniciado'})
                         </span>
-                        <span style={{ fontWeight: '900', color: 'var(--accent-primary)', fontSize: '1.05rem', flexShrink: 0 }}>
+                        <span style={{ fontWeight: '800', color: 'var(--accent-primary)', fontSize: '0.85rem', flexShrink: 0 }}>
                           {imp.progresoTema ?? 0}%
                         </span>
                       </div>
-                      <div style={{ ...styles.progressBarBg, height: '6px', margin: '4px 0 0.5rem 0' }}>
+                      <div style={{ ...styles.progressBarBg, height: '5px', margin: '3px 0 0.35rem 0' }}>
                         <div style={{ ...styles.progressBarFill, width: `${Math.min(100, Math.max(0, imp.progresoTema ?? 0))}%` }} />
                       </div>
                     </div>
 
                     {/* Global */}
                     <div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.85rem' }}>
-                        <span style={{ color: 'var(--text-secondary)' }}>Global:</span>
-                        <span style={{ fontWeight: '800', color: 'var(--text-primary)', fontSize: '0.95rem' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.76rem' }}>
+                        <span style={{ color: 'var(--text-secondary)' }}>Global</span>
+                        <span style={{ fontWeight: '800', color: 'var(--text-primary)', fontSize: '0.82rem' }}>
                           {imp.progresoGlobal ?? imp.progreso ?? 0}%
                         </span>
                       </div>
-                      <div style={{ ...styles.progressBarBg, height: '6px', margin: '4px 0 0 0' }}>
+                      <div style={{ ...styles.progressBarBg, height: '5px', margin: '3px 0 0 0' }}>
                         <div style={{ 
                           ...styles.progressBarFill, 
                           background: 'linear-gradient(90deg, #6366f1, #a855f7)', 
@@ -464,18 +468,18 @@ export default function Home() {
                     </div>
                   </div>
 
-                  <div style={styles.statRow}>
-                    <span style={{ fontSize: '0.9rem' }}>Desviación Global:</span>
+                  <div style={{ ...styles.statRow, alignItems: 'center', marginTop: '0.25rem' }}>
+                    <span style={{ fontSize: '0.78rem' }}>Desviación Global:</span>
                     <span style={{ 
                       fontWeight: '900', 
-                      fontSize: '1.2rem',
+                      fontSize: '0.98rem',
                       color: imp.desviacion > 0 ? '#ef4444' : (imp.desviacion < 0 ? '#10b981' : 'var(--text-secondary)') 
                     }}>
                       {imp.desviacion > 0 ? `+${imp.desviacion}h` : `${imp.desviacion}h`}
                     </span>
                   </div>
-                  <p style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', marginTop: '0.5rem', borderTop: '1px solid rgba(255,255,255,0.05)', paddingTop: '0.75rem', fontWeight: '500' }}>
-                    Última actualización: {imp.lastUpdate ? imp.lastUpdate.toLocaleDateString() : 'Nunca'}
+                  <p style={{ fontSize: '0.74rem', color: 'var(--text-secondary)', marginTop: '0.15rem', borderTop: '1px solid rgba(255,255,255,0.05)', paddingTop: '0.45rem', fontWeight: '500' }}>
+                    Última act.: {imp.lastUpdate ? imp.lastUpdate.toLocaleDateString() : 'Nunca'}
                   </p>
                 </div>
               </div>
@@ -658,13 +662,6 @@ export default function Home() {
           </div>
         </div>
       )}
-
-      <div className="glass-panel" style={{ marginTop: '2rem', padding: '1.5rem', opacity: 0.8 }}>
-        <h3 style={{ fontSize: '1rem', fontWeight: '700', marginBottom: '1rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '1px' }}>Actividad Reciente</h3>
-        <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', fontStyle: 'italic' }}>
-          El registro de logs de actividad se habilitará tras la configuración del sistema de auditoría.
-        </p>
-      </div>
     </div>
   );
 }
@@ -675,6 +672,12 @@ const styles = {
     gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
     gap: '1.5rem',
     marginBottom: '2rem',
+  },
+  profGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+    gap: '1rem',
+    marginBottom: '1.5rem',
   },
   bubbleGrid: {
     display: 'grid',
@@ -689,12 +692,13 @@ const styles = {
     marginTop: '2rem'
   },
   card: {
-    padding: '2rem',
+    padding: '1.1rem 1.2rem',
     display: 'flex',
     flexDirection: 'column',
-    gap: '0.5rem',
-    borderRadius: '24px',
+    gap: '0.35rem',
+    borderRadius: '16px',
     cursor: 'pointer',
+    minWidth: 0,
     transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)'
   },
   statCard: {
@@ -760,11 +764,12 @@ const styles = {
   siglaBadge: {
     background: 'rgba(99, 102, 241, 0.15)',
     color: 'var(--accent-primary)',
-    padding: '0.5rem 1rem',
-    borderRadius: '12px',
-    fontSize: '1.5rem',
+    padding: '0.28rem 0.65rem',
+    borderRadius: '8px',
+    fontSize: '1.05rem',
     fontWeight: '900',
-    letterSpacing: '1px'
+    letterSpacing: '0.5px',
+    flexShrink: 0
   },
   progressBarBg: {
     width: '100%',

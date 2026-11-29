@@ -15,7 +15,11 @@ import Schedules from '../views/profesor/Schedules'
 import Syllabuses from '../views/profesor/Syllabuses'
 import SyllabusTracking from '../views/profesor/SyllabusTracking'
 import Absences from '../views/profesor/Absences'
+import StudentsRoster from '../views/profesor/StudentsRoster'
+import ProfessorSurveys from '../views/profesor/ProfessorSurveys'
 import GenerateSummary from '../views/management/GenerateSummary'
+import DepartmentSurveys from '../views/management/DepartmentSurveys'
+import StudentSurveys from '../views/student/StudentSurveys'
 import DashboardLayout from '../layouts/DashboardLayout'
 import { ProtectedRoute } from '../components/ProtectedRoute'
 
@@ -24,6 +28,7 @@ export function GlobalRouter() {
     <BrowserRouter>
       <Routes>
         <Route path="/login" element={<Login />} />
+        <Route path="/encuestas" element={<StudentSurveys />} />
         
         {/* Dashboard Routes with Shared Layout */}
         <Route element={
@@ -41,6 +46,8 @@ export function GlobalRouter() {
           <Route path="/subjects" element={<Subjects />} />
           <Route path="/teaching-assignments" element={<TeachingAssignments />} />
           <Route path="/management/resumen" element={<GenerateSummary />} />
+          <Route path="/management/alumnado" element={<StudentsRoster />} />
+          <Route path="/management/encuestas" element={<DepartmentSurveys />} />
           <Route path="/holidays" element={<Holidays />} />
           
           {/* Profesor Routes */}
@@ -48,6 +55,8 @@ export function GlobalRouter() {
           <Route path="/profesor/programaciones" element={<Syllabuses />} />
           <Route path="/profesor/programaciones/:id/seguimiento" element={<SyllabusTracking />} />
           <Route path="/profesor/ausencias" element={<Absences />} />
+          <Route path="/profesor/alumnado" element={<StudentsRoster />} />
+          <Route path="/profesor/encuestas" element={<ProfessorSurveys />} />
         </Route>
 
         <Route path="/register" element={

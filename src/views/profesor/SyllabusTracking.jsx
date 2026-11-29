@@ -515,23 +515,23 @@ export default function SyllabusTracking() {
       <div className="glass-panel" style={{ 
         overflowX: 'auto', 
         overflowY: 'auto', 
-        borderRadius: '16px',
-        maxHeight: 'calc(100vh - 14rem)',
+        borderRadius: '14px',
+        maxHeight: 'calc(100vh - 12rem)',
         position: 'relative'
       }}>
         <table style={styles.table}>
           <thead style={{ position: 'sticky', top: 0, zIndex: 10, background: 'var(--surface-color)' }}>
             <tr>
-              <th style={{...styles.th, background: 'rgba(255,255,255,0.03)'}}>Tema</th>
-              <th style={{...styles.th, background: 'rgba(255,255,255,0.03)'}}>Nombre</th>
-              <th style={{...styles.th, background: 'rgba(255,255,255,0.03)', width: isReadOnly ? '80px' : '100px'}}>Fecha Inicio</th>
-              <th style={{...styles.th, background: 'rgba(255,255,255,0.03)', width: isReadOnly ? '80px' : '100px'}}>Fecha Fin</th>
-              <th style={{...styles.th, textAlign: 'center', background: 'rgba(255,255,255,0.03)', width: isReadOnly ? '60px' : '75px'}} title="Ajuste de sesiones computadas">Ajuste</th>
-              <th style={{...styles.th, textAlign: 'center', background: 'rgba(255,255,255,0.03)', width: '90px'}}>H. Estimadas</th>
-              <th style={{...styles.th, textAlign: 'center', background: 'rgba(255,255,255,0.03)', width: '80px'}}>Sesiones</th>
-              <th style={{...styles.th, textAlign: 'center', background: 'rgba(255,255,255,0.03)', width: '80px'}}>H. Reales</th>
-              <th style={{...styles.th, textAlign: 'center', background: 'rgba(255,255,255,0.03)', width: '90px'}}>Desviación</th>
-              <th style={{...styles.th, background: 'rgba(255,255,255,0.03)'}}>Observaciones</th>
+              <th style={{...styles.th, textAlign: 'center', width: '40px', background: 'rgba(255,255,255,0.03)'}}>#</th>
+              <th style={{...styles.th, minWidth: '140px', background: 'rgba(255,255,255,0.03)'}}>Nombre</th>
+              <th style={{...styles.th, background: 'rgba(255,255,255,0.03)', width: isReadOnly ? '74px' : '112px'}}>F. Inicio</th>
+              <th style={{...styles.th, background: 'rgba(255,255,255,0.03)', width: isReadOnly ? '74px' : '112px'}}>F. Fin</th>
+              <th style={{...styles.th, textAlign: 'center', background: 'rgba(255,255,255,0.03)', width: isReadOnly ? '44px' : '54px'}} title="Ajuste de sesiones computadas">Ajuste</th>
+              <th style={{...styles.th, textAlign: 'center', background: 'rgba(255,255,255,0.03)', width: '64px'}} title="Desviación de horas">Desv.</th>
+              <th style={{...styles.th, textAlign: 'center', background: 'rgba(255,255,255,0.03)', width: '60px'}} title="Horas Estimadas">H. Est.</th>
+              <th style={{...styles.th, textAlign: 'center', background: 'rgba(255,255,255,0.03)', width: '62px'}} title="Horas Reales">H. Real</th>
+              <th style={{...styles.th, textAlign: 'center', background: 'rgba(255,255,255,0.03)', width: '62px'}}>Sesiones</th>
+              <th style={{...styles.th, background: 'rgba(255,255,255,0.03)', minWidth: '150px'}}>Observaciones</th>
             </tr>
           </thead>
           <tbody>
@@ -571,15 +571,15 @@ export default function SyllabusTracking() {
                 return (
                   <tr key={tema._docId || tema.id} style={styles.tr}>
 
-                    <td style={styles.td}>
-                      <span style={{ fontWeight: 'bold', color: '#94a3b8' }}>{tema.id}</span>
+                    <td style={{...styles.td, textAlign: 'center'}}>
+                      <span style={{ fontWeight: '700', color: '#94a3b8', fontSize: '0.82rem' }}>{tema.id}</span>
                     </td>
                     <td style={styles.td}>
-                      <span style={{ fontWeight: '500' }}>{tema.nombre}</span>
+                      <span style={{ fontWeight: '500', fontSize: '0.84rem', lineHeight: '1.25', display: 'block' }}>{tema.nombre}</span>
                     </td>
-                    <td style={{...styles.td, width: isReadOnly ? '80px' : '100px'}}>
+                    <td style={{...styles.td, width: isReadOnly ? '74px' : '112px'}}>
                       {isReadOnly ? (
-                        <span style={{ fontSize: '0.8rem', color: '#94a3b8', whiteSpace: 'nowrap' }}>
+                        <span style={{ fontSize: '0.78rem', color: '#94a3b8', whiteSpace: 'nowrap' }}>
                           {tema.fechaInicio ? normalizeDate(tema.fechaInicio)?.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: '2-digit' }) || 'Error' : '-'}
                         </span>
                       ) : (
@@ -588,9 +588,9 @@ export default function SyllabusTracking() {
                           className="input-field" 
                           disabled={disableInicio}
                           style={{ 
-                            padding: '0.3rem', 
-                            fontSize: '0.8rem', 
-                            maxWidth: '95px',
+                            padding: '0.22rem 0.3rem', 
+                            fontSize: '0.76rem', 
+                            width: '106px',
                             borderColor: dateError && tema.fechaInicio ? '#ef4444' : undefined,
                             opacity: disableInicio ? 0.45 : 1,
                             cursor: disableInicio ? 'not-allowed' : undefined
@@ -609,9 +609,9 @@ export default function SyllabusTracking() {
                         />
                       )}
                     </td>
-                    <td style={{...styles.td, width: isReadOnly ? '80px' : '100px'}}>
+                    <td style={{...styles.td, width: isReadOnly ? '74px' : '112px'}}>
                       {isReadOnly ? (
-                        <span style={{ fontSize: '0.8rem', color: '#94a3b8', whiteSpace: 'nowrap' }}>
+                        <span style={{ fontSize: '0.78rem', color: '#94a3b8', whiteSpace: 'nowrap' }}>
                           {tema.fechaFin ? normalizeDate(tema.fechaFin)?.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: '2-digit' }) || 'Error' : '-'}
                         </span>
                       ) : (
@@ -620,9 +620,9 @@ export default function SyllabusTracking() {
                           className="input-field" 
                           disabled={disableFin}
                           style={{ 
-                            padding: '0.3rem', 
-                            fontSize: '0.8rem', 
-                            maxWidth: '95px',
+                            padding: '0.22rem 0.3rem', 
+                            fontSize: '0.76rem', 
+                            width: '106px',
                             borderColor: dateError && tema.fechaFin ? '#ef4444' : undefined,
                             opacity: disableFin ? 0.45 : 1,
                             cursor: disableFin ? 'not-allowed' : undefined
@@ -641,10 +641,10 @@ export default function SyllabusTracking() {
                         />
                       )}
                     </td>
-                    <td style={{...styles.td, textAlign: 'center', width: isReadOnly ? '60px' : '75px'}}>
+                    <td style={{...styles.td, textAlign: 'center', width: isReadOnly ? '44px' : '54px'}}>
                       {isReadOnly ? (
                         <span style={{ 
-                          fontSize: '0.85rem', 
+                          fontSize: '0.82rem', 
                           color: (tema.ajuste || 0) < 0 ? '#f59e0b' : '#94a3b8', 
                           fontWeight: (tema.ajuste || 0) !== 0 ? '600' : 'normal' 
                         }}>
@@ -654,16 +654,15 @@ export default function SyllabusTracking() {
                         <select 
                           className="input-field" 
                           style={{ 
-                            padding: '0.3rem 0.4rem', 
-                            fontSize: '0.85rem', 
-                            width: '65px',
+                            padding: '0.2rem 1.05rem 0.2rem 0.25rem', 
+                            fontSize: '0.8rem', 
+                            width: '46px',
                             textAlign: 'center',
                             cursor: 'pointer',
                             color: (tema.ajuste || 0) < 0 ? '#f59e0b' : 'inherit',
                             fontWeight: (tema.ajuste || 0) !== 0 ? '600' : 'normal',
-                            paddingRight: '1rem',
-                            backgroundPosition: 'right 0.25rem center',
-                            backgroundSize: '0.9em'
+                            backgroundPosition: 'right 0.18rem center',
+                            backgroundSize: '0.75em'
                           }}
                           value={tema.ajuste ?? 0}
                           onChange={(e) => handleDateChange(tema._docId || tema.id, 'ajuste', parseInt(e.target.value, 10) || 0)}
@@ -676,30 +675,30 @@ export default function SyllabusTracking() {
                         </select>
                       )}
                     </td>
-                    <td style={{...styles.td, textAlign: 'center'}}>
+                    <td style={{...styles.td, textAlign: 'center', whiteSpace: 'nowrap'}}>
+                      <span style={{ fontWeight: '800', fontSize: '0.92rem', color: devColor }}>
+                        {desviacion !== null ? (desviacion > 0 ? `+${desviacion}h` : `${desviacion}h`) : '-'}
+                      </span>
+                    </td>
+                    <td style={{...styles.td, textAlign: 'center', whiteSpace: 'nowrap'}}>
                       <span style={styles.badgeEstimadas}>{Math.round(tema.horasEstimadas)}h</span>
                     </td>
-                    <td style={{...styles.td, textAlign: 'center'}}>
+                    <td style={{...styles.td, textAlign: 'center', whiteSpace: 'nowrap'}}>
+                      <span style={styles.hoursReales}>
+                        {tema.fechaInicio ? `${hRealesDisplay}h` : '-'}
+                      </span>
+                    </td>
+                    <td style={{...styles.td, textAlign: 'center', whiteSpace: 'nowrap'}}>
                       <span 
                         title={`Número de clases impartidas para este tema${(tema.ajuste || 0) !== 0 ? ` (Ajuste: ${tema.ajuste})` : ''}`}
-                        style={{ fontWeight: '600', color: '#a5b4fc', cursor: 'help' }}
+                        style={{ fontWeight: '600', fontSize: '0.84rem', color: '#a5b4fc', cursor: 'help' }}
                       >
                         {tema.fechaInicio ? nSesiones : '-'}
                       </span>
                     </td>
-                    <td style={{...styles.td, textAlign: 'center'}}>
-                      <span style={{ fontWeight: 'bold', fontSize: '1.1rem' }}>
-                        {tema.fechaInicio ? `${hRealesDisplay}h` : '-'}
-                      </span>
-                    </td>
-                    <td style={{...styles.td, textAlign: 'center'}}>
-                      <span style={{ fontWeight: '800', fontSize: '1.1rem', color: devColor }}>
-                        {desviacion !== null ? (desviacion > 0 ? `+${desviacion}h` : `${desviacion}h`) : '-'}
-                      </span>
-                    </td>
                     <td style={styles.td}>
                       {isReadOnly ? (
-                        <span style={{ fontSize: '0.85rem', color: '#94a3b8', fontStyle: 'italic' }}>
+                        <span style={{ fontSize: '0.8rem', color: '#94a3b8', fontStyle: 'italic' }}>
                           {tema.observaciones || '-'}
                         </span>
                       ) : (
@@ -708,9 +707,9 @@ export default function SyllabusTracking() {
                           className="input-field" 
                           placeholder="Sin observaciones..."
                           style={{ 
-                            padding: '0.4rem', 
-                            fontSize: '0.85rem', 
-                            minWidth: '200px'
+                            padding: '0.28rem 0.45rem', 
+                            fontSize: '0.8rem', 
+                            minWidth: '140px'
                           }}
                           value={tema.observaciones || ''}
                           onChange={(e) => handleDateChange(tema._docId || tema.id, 'observaciones', e.target.value)}
@@ -737,17 +736,18 @@ export default function SyllabusTracking() {
 }
 
 const styles = {
-  container: { padding: '1.5rem', maxWidth: '1200px', margin: '0 auto' },
-  header: { marginBottom: '1.5rem' },
-  headerContent: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' },
-  title: { fontSize: '1.5rem', fontWeight: '800', margin: 0, background: 'linear-gradient(135deg, #fff 0%, #a5b4fc 100%)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' },
-  subtitle: { color: '#94a3b8', fontSize: '0.9rem', marginTop: '0.25rem', marginLeft: '2.8rem' },
-  saveButton: { padding: '0.5rem 1.25rem', display: 'flex', alignItems: 'center', fontWeight: '600', borderRadius: '10px', fontSize: '0.9rem' },
+  container: { padding: '0.5rem 0.5rem 1.5rem', maxWidth: '1280px', margin: '0 auto' },
+  header: { marginBottom: '1rem' },
+  headerContent: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem' },
+  title: { fontSize: '1.35rem', fontWeight: '800', margin: 0, background: 'linear-gradient(135deg, #fff 0%, #a5b4fc 100%)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' },
+  subtitle: { color: '#94a3b8', fontSize: '0.82rem', marginTop: '0.2rem', marginLeft: '2.8rem' },
+  saveButton: { padding: '0.45rem 1rem', display: 'flex', alignItems: 'center', fontWeight: '600', borderRadius: '9px', fontSize: '0.85rem', whiteSpace: 'nowrap' },
   table: { width: '100%', borderCollapse: 'collapse', textAlign: 'left' },
-  th: { padding: '0.75rem', borderBottom: '1px solid rgba(255,255,255,0.1)', color: '#94a3b8', fontWeight: '600', fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em' },
+  th: { padding: '0.5rem 0.4rem', borderBottom: '1px solid rgba(255,255,255,0.1)', color: '#94a3b8', fontWeight: '600', fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap' },
   tr: { borderBottom: '1px solid rgba(255,255,255,0.05)', transition: 'background 0.2s' },
-  td: { padding: '0.75rem', verticalAlign: 'middle', color: '#e2e8f0' },
-  badgeEstimadas: { padding: '0.2rem 0.4rem', background: 'rgba(255,255,255,0.1)', borderRadius: '6px', fontSize: '0.8rem', fontFamily: 'monospace', fontWeight: 'bold' },
-  emptyState: { padding: '3rem', textAlign: 'center', color: '#94a3b8', fontStyle: 'italic' },
-  loading: { padding: '4rem', textAlign: 'center', color: '#94a3b8', fontSize: '1.2rem' }
+  td: { padding: '0.45rem 0.4rem', verticalAlign: 'middle', color: '#e2e8f0' },
+  badgeEstimadas: { padding: '0.15rem 0.42rem', background: 'rgba(255,255,255,0.08)', borderRadius: '6px', fontSize: '0.88rem', fontFamily: 'inherit', fontWeight: '700', color: '#cbd5e1' },
+  hoursReales: { fontSize: '0.88rem', fontFamily: 'inherit', fontWeight: '700', color: '#f8fafc' },
+  emptyState: { padding: '2.5rem', textAlign: 'center', color: '#94a3b8', fontStyle: 'italic' },
+  loading: { padding: '4rem', textAlign: 'center', color: '#94a3b8', fontSize: '1.1rem' }
 };

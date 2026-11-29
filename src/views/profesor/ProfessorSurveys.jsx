@@ -1,0 +1,933 @@
+import { useState, useEffect, useMemo } from 'react';
+import { db, auth } from '../../config/firebase';
+import {
+  collection,
+  query,
+  where,
+  getDocs
+} from 'firebase/firestore';
+import {
+  BarChart3,
+  MessageSquareLock,
+  TrendingUp,
+  TrendingDown,
+  Minus,
+  Copy,
+  Check,
+  Users,
+  Lock,
+  ExternalLink
+} from 'lucide-react';
+import {
+  DEFAULT_SURVEY_TEMPLATE,
+  getAllClosedQuestions
+} from '../../config/surveysConfig';
+import {
+  computeResponsesMetrics,
+  formatScore,
+  formatDelta,
+  formatPercent,
+  getScoreHeatmapStyle
+} from '../../utils/surveyMetrics';
+import { computeEffectiveStudents } from '../../utils/studentRosterUtils';
+
+const TrendBadge = ({ delta }) => {
+  const info = formatDelta(delta);
+  if (!info) return null;
+  if (info.dir === 'up') {
+    return (
+      <span style={{ ...styles.trendPill, background: 'rgba(16, 185, 129, 0.16)', color: '#34d399' }} title="Mejora respecto a la evaluación anterior">
+        <TrendingUp size={12} /> {info.text}
+      </span>
+    );
+  }
+  if (info.dir === 'down') {
+    return (
+      <span style={{ ...styles.trendPill, background: 'rgba(239, 68, 68, 0.16)', color: '#f87171' }} title="Descenso respecto a la evaluación anterior">
+        <TrendingDown size={12} /> {info.text}
+      </span>
+    );
+  }
+  return (
+    <span style={{ ...styles.trendPill, background: 'rgba(148, 163, 184, 0.14)', color: '#94a3b8' }} title="Sin variación respecto a la evaluación anterior">
+      <Minus size={12} /> {info.text}
+    </span>
+  );
+};
+
+export default function ProfessorSurveys() {
+  const activeIesId = localStorage.getItem('activeIesId');
+  const [loading, setLoading] = useState(true);
+  const [academicYears, setAcademicYears] = useState([]);
+  const [selectedYearId, setSelectedYearId] = useState('');
+
+  const [assignments, setAssignments] = useState([]);
+  const [campaigns, setCampaigns] = useState([]);
+  const [instances, setInstances] = useState([]);
+  const [responses, setResponses] = useState([]);
+  const [privateComments, setPrivateComments] = useState([]);
+  const [enrolledCountByImp, setEnrolledCountByImp] = useState({});
+
+  const [selectedView, setSelectedView] = useState('FINAL'); // 'FINAL' | campanaId
+  const [selectedImpId, setSelectedImpId] = useState('');
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const template = DEFAULT_SURVEY_TEMPLATE;
+  const closedQuestions = useMemo(() => getAllClosedQuestions(template), [template]);
+
+  // 1. Cargar cursos académicos
+  useEffect(() => {
+    const fetchYears = async () => {
+      if (!activeIesId) return;
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'cursos_academicos'), where('iesId', '==', activeIesId))
+        );
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (Number(b.añoInicio) || 0) - (Number(a.añoInicio) || 0));
+        setAcademicYears(list);
+
+        const now = new Date();
+        const curStart = now.getMonth() >= 8 ? now.getFullYear() : now.getFullYear() - 1;
+        const curDoc = list.find((y) => Number(y.añoInicio) === curStart) || list[0];
+        if (curDoc) setSelectedYearId(curDoc.id);
+      } catch (err) {
+        console.error('Error cargando años académicos:', err);
+      }
+    };
+    fetchYears();
+  }, [activeIesId]);
+
+  // 2. Cargar imparticiones, instancias, respuestas numéricas y comentarios privados del profesor
+  useEffect(() => {
+    if (!activeIesId || !selectedYearId || !auth.currentUser) return;
+    const uid = auth.currentUser.uid;
+
+    const loadProfessorData = async () => {
+      setLoading(true);
+      try {
+        const [assignSnap, instSnap, respSnap, commSnap, studentsSnap, ovSnap] = await Promise.all([
+          getDocs(
+            query(
+              collection(db, 'ies_imparticiones'),
+              where('iesId', '==', activeIesId),
+              where('cursoAcademicoId', '==', selectedYearId),
+              where('usuarioId', '==', uid)
+            )
+          ),
+          getDocs(
+            query(
+              collection(db, 'encuesta_instancias'),
+              where('iesId', '==', activeIesId),
+              where('cursoAcademicoId', '==', selectedYearId),
+              where('profesorId', '==', uid)
+            )
+          ),
+          getDocs(
+            query(
+              collection(db, 'encuesta_respuestas'),
+              where('iesId', '==', activeIesId),
+              where('cursoAcademicoId', '==', selectedYearId),
+              where('profesorId', '==', uid)
+            )
+          ),
+          getDocs(
+            query(
+              collection(db, 'encuesta_comentarios_privados'),
+              where('iesId', '==', activeIesId),
+              where('cursoAcademicoId', '==', selectedYearId),
+              where('profesorId', '==', uid)
+            )
+          ),
+          getDocs(
+            query(
+              collection(db, 'ies_grupos_alumnos'),
+              where('iesId', '==', activeIesId),
+              where('cursoAcademicoId', '==', selectedYearId)
+            )
+          ),
+          getDocs(
+            query(
+              collection(db, 'ies_imparticion_alumnos'),
+              where('iesId', '==', activeIesId),
+              where('cursoAcademicoId', '==', selectedYearId)
+            )
+          )
+        ]);
+
+        const assigns = assignSnap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => {
+            const gCmp = (a.grupoNombre || '').localeCompare(b.grupoNombre || '', 'es', { numeric: true });
+            if (gCmp !== 0) return gCmp;
+            return (a.asignaturaSigla || '').localeCompare(b.asignaturaSigla || '', 'es');
+          });
+        setAssignments(assigns);
+        setSelectedImpId((prev) =>
+          prev && assigns.some((a) => a.id === prev) ? prev : assigns[0]?.id || ''
+        );
+
+        const insts = instSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        setInstances(insts);
+        setResponses(respSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        setPrivateComments(commSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
+
+        // Reconstruir lista ordenada de campañas a partir de las instancias
+        const campMap = {};
+        insts.forEach((i) => {
+          if (!campMap[i.campanaId]) {
+            campMap[i.campanaId] = {
+              id: i.campanaId,
+              titulo: i.campanaTitulo || 'Evaluación',
+              orden: Number(i.campanaOrden ?? 999),
+              estado: i.estado
+            };
+          } else if (i.estado === 'abierta') {
+            campMap[i.campanaId].estado = 'abierta';
+          }
+        });
+        const orderedCamps = Object.values(campMap).sort((a, b) => a.orden - b.orden);
+        setCampaigns(orderedCamps);
+        setSelectedView('FINAL');
+
+        // Calcular matriculados efectivos por impartición
+        const studentsByGroup = {};
+        studentsSnap.docs.forEach((d) => {
+          const data = d.data();
+          if (!studentsByGroup[data.grupoId]) studentsByGroup[data.grupoId] = [];
+          studentsByGroup[data.grupoId].push(data);
+        });
+        const ovMap = {};
+        ovSnap.docs.forEach((d) => {
+          ovMap[d.id] = d.data();
+        });
+
+        const countMap = {};
+        assigns.forEach((a) => {
+          countMap[a.id] = computeEffectiveStudents(
+            studentsByGroup[a.grupoId] || [],
+            ovMap[a.id]
+          ).length;
+        });
+        setEnrolledCountByImp(countMap);
+      } catch (err) {
+        console.error('Error cargando encuestas del profesor:', err);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    loadProfessorData();
+  }, [activeIesId, selectedYearId]);
+
+  // Calcular métricas por impartición y campaña + FINAL + tendencias
+  const moduleStatsByImp = useMemo(() => {
+    const result = {};
+
+    assignments.forEach((assign) => {
+      const impInsts = instances.filter((i) => i.imparticionId === assign.id);
+      const perCampaign = {};
+
+      campaigns.forEach((camp, idx) => {
+        const inst = impInsts.find((i) => i.campanaId === camp.id);
+        const campResps = inst ? responses.filter((r) => r.instanciaId === inst.id) : [];
+        const totalAlu =
+          inst?.estado === 'cerrada' && inst.totalAlumnosSnapshot > 0
+            ? inst.totalAlumnosSnapshot
+            : enrolledCountByImp[assign.id] || 0;
+        const m = computeResponsesMetrics(campResps, template, totalAlu);
+
+        // Tendencia respecto a campaña anterior con datos
+        let prevM = null;
+        for (let j = idx - 1; j >= 0; j--) {
+          const prevCand = perCampaign[campaigns[j].id];
+          if (prevCand && prevCand.participantes > 0) {
+            prevM = prevCand;
+            break;
+          }
+        }
+
+        const itemTrends = {};
+        closedQuestions.forEach((q) => {
+          const cur = m.itemScores[q.id];
+          const prev = prevM?.itemScores?.[q.id];
+          itemTrends[q.id] = cur !== null && prev !== null && prev !== undefined ? cur - prev : null;
+        });
+
+        perCampaign[camp.id] = {
+          ...m,
+          instancia: inst || null,
+          notaTrend: m.nota !== null && prevM?.nota !== null && prevM?.nota !== undefined ? m.nota - prevM.nota : null,
+          notaPrTrend:
+            m.notaPr !== null && prevM?.notaPr !== null && prevM?.notaPr !== undefined
+              ? m.notaPr - prevM.notaPr
+              : null,
+          itemTrends
+        };
+      });
+
+      // Acumulado FINAL (media de las evaluaciones con datos)
+      const withData = campaigns
+        .map((c) => perCampaign[c.id])
+        .filter((m) => m && m.participantes > 0);
+
+      const finalItemScores = {};
+      closedQuestions.forEach((q) => {
+        const vals = withData
+          .map((m) => m.itemScores[q.id])
+          .filter((v) => v !== null && v !== undefined);
+        finalItemScores[q.id] =
+          vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+      });
+
+      const validAll = closedQuestions
+        .map((q) => finalItemScores[q.id])
+        .filter((v) => v !== null);
+      const finalNota =
+        validAll.length > 0 ? validAll.reduce((a, b) => a + b, 0) / validAll.length : null;
+
+      const profIds = new Set(
+        closedQuestions.filter((q) => q.isProfessorScore).map((q) => q.id)
+      );
+      const validPr = closedQuestions
+        .filter((q) => profIds.has(q.id))
+        .map((q) => finalItemScores[q.id])
+        .filter((v) => v !== null);
+      const finalNotaPr =
+        validPr.length > 0 ? validPr.reduce((a, b) => a + b, 0) / validPr.length : null;
+
+      const partVals = withData
+        .map((m) => m.participacion)
+        .filter((v) => v !== null && v !== undefined);
+      const finalPart =
+        partVals.length > 0 ? partVals.reduce((a, b) => a + b, 0) / partVals.length : null;
+
+      // Tendencia en FINAL = última eval con datos vs penúltima
+      let finalNotaTrend = null;
+      let finalNotaPrTrend = null;
+      const finalItemTrends = {};
+      if (withData.length >= 2) {
+        const latest = withData[withData.length - 1];
+        const prev = withData[withData.length - 2];
+        finalNotaTrend = latest.nota !== null && prev.nota !== null ? latest.nota - prev.nota : null;
+        finalNotaPrTrend =
+          latest.notaPr !== null && prev.notaPr !== null ? latest.notaPr - prev.notaPr : null;
+        closedQuestions.forEach((q) => {
+          const a = latest.itemScores[q.id];
+          const b = prev.itemScores[q.id];
+          finalItemTrends[q.id] = a !== null && b !== null ? a - b : null;
+        });
+      }
+
+      result[assign.id] = {
+        FINAL: {
+          participantes: withData.reduce((acc, m) => acc + m.participantes, 0),
+          totalAlumnos: enrolledCountByImp[assign.id] || 0,
+          participacion: finalPart,
+          itemScores: finalItemScores,
+          nota: finalNota,
+          notaPr: finalNotaPr,
+          notaTrend: finalNotaTrend,
+          notaPrTrend: finalNotaPrTrend,
+          itemTrends: finalItemTrends,
+          evalsCount: withData.length
+        },
+        perCampaign
+      };
+    });
+
+    return result;
+  }, [assignments, campaigns, instances, responses, enrolledCountByImp, template, closedQuestions]);
+
+  const selectedAssignment = useMemo(
+    () => assignments.find((a) => a.id === selectedImpId) || null,
+    [assignments, selectedImpId]
+  );
+
+  const selectedMetrics = useMemo(() => {
+    if (!selectedAssignment) return null;
+    const entry = moduleStatsByImp[selectedAssignment.id];
+    if (!entry) return null;
+    return selectedView === 'FINAL' ? entry.FINAL : entry.perCampaign[selectedView] || null;
+  }, [selectedAssignment, moduleStatsByImp, selectedView]);
+
+  // Comentarios abiertos privados del módulo seleccionado, ordenados alfabéticamente para NO revelar orden cronológico
+  const selectedOpenCommentsByQuestion = useMemo(() => {
+    if (!selectedAssignment) return {};
+    const filtered = privateComments.filter((c) => {
+      if (c.imparticionId !== selectedAssignment.id) return false;
+      if (selectedView !== 'FINAL' && c.campanaId !== selectedView) return false;
+      return true;
+    });
+
+    const map = {};
+    (template.openQuestions || []).forEach((oq) => {
+      const texts = filtered
+        .map((c) => ({
+          text: (c.openAnswers?.[oq.id] || '').trim(),
+          campanaId: c.campanaId
+        }))
+        .filter((item) => item.text.length > 0)
+        // Orden lexicográfico en lugar de temporal para blindar anonimato
+        .sort((a, b) => a.text.localeCompare(b.text, 'es'));
+      map[oq.id] = texts;
+    });
+    return map;
+  }, [selectedAssignment, privateComments, selectedView, template]);
+
+  const totalSelectedComments = useMemo(
+    () =>
+      Object.values(selectedOpenCommentsByQuestion).reduce((acc, arr) => acc + arr.length, 0),
+    [selectedOpenCommentsByQuestion]
+  );
+
+  const handleCopyStudentLink = async () => {
+    const url = `${window.location.origin}/encuestas`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2500);
+    } catch {
+      window.prompt('Copia este enlace para compartir con tus alumnos:', url);
+    }
+  };
+
+  if (loading && assignments.length === 0) {
+    return (
+      <div style={{ padding: '4rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+        Cargando resultados de tus encuestas...
+      </div>
+    );
+  }
+
+  return (
+    <div className="animate-fade-in" style={{ maxWidth: '1280px', margin: '0 auto', paddingBottom: '2.5rem' }}>
+      {/* Header compacto y alineado */}
+      <header style={styles.header}>
+        <div>
+          <h1 style={styles.title}>Mis Encuestas de Calidad</h1>
+          <p style={styles.subtitle}>
+            Métricas sobre 10, evolución y comentarios anónimos privados de tus módulos
+          </p>
+        </div>
+
+        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+          <select
+            className="input-field"
+            value={selectedYearId}
+            onChange={(e) => setSelectedYearId(e.target.value)}
+            title="Curso académico"
+            style={{ height: '36px', padding: '0 2.1rem 0 0.75rem', minWidth: '122px', width: 'auto', fontSize: '0.84rem', borderRadius: '9px' }}
+          >
+            {academicYears.map((y) => (
+              <option key={y.id} value={y.id}>
+                {y.nombre}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            className="btn-icon"
+            onClick={handleCopyStudentLink}
+            style={{ width: '36px', height: '36px', minWidth: '36px', minHeight: '36px', borderRadius: '9px', background: 'rgba(255,255,255,0.04)', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }}
+            title={copiedLink ? '¡Enlace copiado!' : 'Copiar enlace del portal para alumnos (/encuestas)'}
+          >
+            {copiedLink ? <Check size={17} color="#34d399" /> : <Copy size={17} />}
+          </button>
+
+          <a
+            href="/encuestas"
+            target="_blank"
+            rel="noreferrer"
+            className="btn-icon"
+            style={{ width: '36px', height: '36px', minWidth: '36px', minHeight: '36px', borderRadius: '9px', background: 'rgba(255,255,255,0.04)', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }}
+            title="Abrir el portal del alumno en una nueva pestaña"
+          >
+            <ExternalLink size={17} />
+          </a>
+        </div>
+      </header>
+
+      {campaigns.length === 0 ? (
+        <div className="glass-panel" style={{ padding: '3rem 2rem', textAlign: 'center', borderRadius: '18px' }}>
+          <BarChart3 size={44} style={{ opacity: 0.3, marginBottom: '0.75rem' }} />
+          <h2 style={{ marginBottom: '0.5rem' }}>Aún no hay encuestas publicadas este curso</h2>
+          <p style={{ maxWidth: '520px', margin: '0 auto', fontSize: '0.92rem' }}>
+            Cuando el Jefe de Departamento publique una convocatoria (p. ej. "1ª Evaluación"), podrás seguir aquí la participación y consultar tus resultados y comentarios anónimos.
+          </p>
+        </div>
+      ) : (
+        <>
+          {/* Selector de evaluación (FINAL vs individuales) */}
+          <div style={styles.evalBar}>
+            <button
+              type="button"
+              onClick={() => setSelectedView('FINAL')}
+              style={{
+                ...styles.evalPill,
+                ...(selectedView === 'FINAL' ? styles.evalPillActive : {})
+              }}
+            >
+              FINAL (Media)
+            </button>
+            {campaigns.map((camp) => (
+              <button
+                key={camp.id}
+                type="button"
+                onClick={() => setSelectedView(camp.id)}
+                style={{
+                  ...styles.evalPill,
+                  ...(selectedView === camp.id ? styles.evalPillActive : {})
+                }}
+              >
+                <span>{camp.titulo}</span>
+                <span
+                  style={{
+                    fontSize: '0.68rem',
+                    padding: '1px 6px',
+                    borderRadius: '10px',
+                    background:
+                      camp.estado === 'abierta'
+                        ? 'rgba(16, 185, 129, 0.2)'
+                        : 'rgba(148, 163, 184, 0.2)',
+                    color: camp.estado === 'abierta' ? '#34d399' : '#cbd5e1'
+                  }}
+                >
+                  {camp.estado === 'abierta' ? 'Abierta' : 'Cerrada'}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          {/* Tarjetas selector de módulos del profesor */}
+          <div style={styles.modulesStrip}>
+            {assignments.map((assign) => {
+              const entry = moduleStatsByImp[assign.id];
+              const m =
+                selectedView === 'FINAL'
+                  ? entry?.FINAL
+                  : entry?.perCampaign?.[selectedView];
+              const isSel = assign.id === selectedImpId;
+
+              return (
+                <button
+                  key={assign.id}
+                  type="button"
+                  onClick={() => setSelectedImpId(assign.id)}
+                  className="glass-panel"
+                  style={{
+                    ...styles.moduleSelectorCard,
+                    borderColor: isSel ? 'var(--accent-primary)' : 'var(--glass-border)',
+                    boxShadow: isSel ? '0 0 0 2px rgba(99, 102, 241, 0.35)' : undefined
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+                    <span style={styles.siglaChip}>{assign.asignaturaSigla}</span>
+                    <span style={{ fontWeight: '700', fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
+                      {assign.grupoNombre}
+                    </span>
+                  </div>
+
+                  <div style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-primary)', textAlign: 'left', marginTop: '0.45rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', width: '100%' }}>
+                    {assign.asignaturaNombre}
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', width: '100%', marginTop: '0.75rem', paddingTop: '0.6rem', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
+                    <div>
+                      <span style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', display: 'block' }}>NOTA</span>
+                      <strong style={{ fontSize: '1.2rem', color: '#fff' }}>
+                        {formatScore(m?.nota)}
+                      </strong>
+                    </div>
+                    <div>
+                      <span style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', display: 'block' }}>Nota PR</span>
+                      <strong style={{ fontSize: '1.2rem', color: '#a5b4fc' }}>
+                        {formatScore(m?.notaPr)}
+                      </strong>
+                    </div>
+                    <div style={{ textAlign: 'right' }}>
+                      <span style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', display: 'block' }}>Part.</span>
+                      <strong style={{ fontSize: '0.92rem', color: '#34d399' }}>
+                        {m?.participantes || 0}
+                        {m?.totalAlumnos > 0 ? `/${m.totalAlumnos}` : ''}
+                      </strong>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Detalle del módulo seleccionado */}
+          {selectedAssignment && selectedMetrics && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', marginTop: '1.5rem' }}>
+              {/* KPIs del módulo */}
+              <div style={styles.kpiRow}>
+                <div className="glass-panel" style={styles.kpiCard}>
+                  <span style={styles.smallLabel}>Nota Global del Módulo</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginTop: '0.35rem' }}>
+                    <span style={{ fontSize: '2.2rem', fontWeight: '900' }}>
+                      {formatScore(selectedMetrics.nota)}
+                    </span>
+                    <span style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>/ 10</span>
+                    <TrendBadge delta={selectedMetrics.notaTrend} />
+                  </div>
+                </div>
+
+                <div className="glass-panel" style={styles.kpiCard}>
+                  <span style={styles.smallLabel}>Nota Profesor (4 ítems)</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginTop: '0.35rem' }}>
+                    <span style={{ fontSize: '2.2rem', fontWeight: '900', color: '#a5b4fc' }}>
+                      {formatScore(selectedMetrics.notaPr)}
+                    </span>
+                    <span style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>/ 10</span>
+                    <TrendBadge delta={selectedMetrics.notaPrTrend} />
+                  </div>
+                </div>
+
+                <div className="glass-panel" style={styles.kpiCard}>
+                  <span style={styles.smallLabel}>Participación</span>
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.6rem', marginTop: '0.35rem' }}>
+                    <span style={{ fontSize: '2.2rem', fontWeight: '900', color: '#34d399' }}>
+                      {formatPercent(selectedMetrics.participacion)}
+                    </span>
+                    <span style={{ fontSize: '0.86rem', color: 'var(--text-secondary)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                      <Users size={14} /> {selectedMetrics.participantes} respuestas
+                      {selectedMetrics.totalAlumnos > 0 && selectedView !== 'FINAL'
+                        ? ` de ${selectedMetrics.totalAlumnos}`
+                        : ''}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Desglose de los 13 ítems cerrados */}
+              <div className="glass-panel" style={{ padding: '1.5rem', borderRadius: '18px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '1.25rem' }}>
+                  <div>
+                    <h2 style={{ fontSize: '1.2rem', fontWeight: '800' }}>
+                      Desglose de Ítems — {selectedAssignment.asignaturaNombre} ({selectedAssignment.grupoNombre})
+                    </h2>
+                    <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                      Puntuaciones escaladas de 0 a 10 a partir de las valoraciones de 1 a 6 del alumnado.
+                    </p>
+                  </div>
+                </div>
+
+                {selectedMetrics.participantes === 0 ? (
+                  <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-secondary)' }}>
+                    Todavía no se han recibido respuestas para este módulo en la vista seleccionada.
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+                    {(template.sections || []).map((sec) => (
+                      <div key={sec.id}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginBottom: '0.65rem' }}>
+                          <span
+                            style={{
+                              width: '10px',
+                              height: '10px',
+                              borderRadius: '50%',
+                              background: sec.accentColor || '#6366f1'
+                            }}
+                          />
+                          <h3 style={{ fontSize: '0.88rem', fontWeight: '800', letterSpacing: '0.06em', color: 'var(--text-secondary)' }}>
+                            {sec.title}
+                          </h3>
+                        </div>
+
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                          {sec.questions.map((q) => {
+                            const score = selectedMetrics.itemScores?.[q.id];
+                            const trend = selectedMetrics.itemTrends?.[q.id];
+                            const heat = getScoreHeatmapStyle(score);
+                            const pct = score !== null && score !== undefined ? Math.min(100, Math.max(0, score * 10)) : 0;
+
+                            return (
+                              <div key={q.id} style={styles.itemRow}>
+                                <div style={{ flex: 1, minWidth: '220px' }}>
+                                  <div style={{ fontSize: '0.88rem', fontWeight: '600', color: 'var(--text-primary)' }}>
+                                    {q.shortLabel}
+                                  </div>
+                                  <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                                    {q.label}
+                                  </div>
+                                </div>
+
+                                {/* Historial compacto por campaña si estamos en FINAL y hay >1 campaña */}
+                                {selectedView === 'FINAL' && campaigns.length > 1 && (
+                                  <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                                    {campaigns.map((c) => {
+                                      const cScore =
+                                        moduleStatsByImp[selectedAssignment.id]?.perCampaign?.[c.id]
+                                          ?.itemScores?.[q.id];
+                                      return (
+                                        <span
+                                          key={c.id}
+                                          style={{
+                                            fontSize: '0.72rem',
+                                            padding: '2px 6px',
+                                            borderRadius: '6px',
+                                            background: 'rgba(255,255,255,0.04)',
+                                            color: 'var(--text-secondary)'
+                                          }}
+                                          title={`${c.titulo}: ${formatScore(cScore)}`}
+                                        >
+                                          {c.titulo.substring(0, 6)}: <strong>{formatScore(cScore)}</strong>
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+
+                                <div style={{ width: '140px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                  <div style={styles.barTrack}>
+                                    <div
+                                      style={{
+                                        height: '100%',
+                                        width: `${pct}%`,
+                                        borderRadius: '6px',
+                                        background: heat.color
+                                      }}
+                                    />
+                                  </div>
+                                </div>
+
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: '115px', justifyContent: 'flex-end' }}>
+                                  <TrendBadge delta={trend} />
+                                  <span
+                                    style={{
+                                      ...styles.scoreBox,
+                                      background: heat.background,
+                                      color: heat.color
+                                    }}
+                                  >
+                                    {formatScore(score)}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Comentarios Abiertos Anónimos (Privados solo para el profesor) */}
+              <div
+                className="glass-panel"
+                style={{
+                  padding: '1.5rem',
+                  borderRadius: '18px',
+                  borderLeft: '4px solid #8b5cf6'
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.25rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <MessageSquareLock size={22} color="#c4b5fd" />
+                    <div>
+                      <h2 style={{ fontSize: '1.2rem', fontWeight: '800' }}>
+                        Comentarios Abiertos Anónimos ({totalSelectedComments})
+                      </h2>
+                      <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                        Visibles de forma estrictamente privada para ti. Se muestran sin orden temporal ni datos identificativos.
+                      </p>
+                    </div>
+                  </div>
+                  <span className="badge" style={{ background: 'rgba(139, 92, 246, 0.14)', color: '#c4b5fd', borderColor: 'rgba(139, 92, 246, 0.35)', gap: '5px' }}>
+                    <Lock size={12} /> Solo profesor
+                  </span>
+                </div>
+
+                {totalSelectedComments === 0 ? (
+                  <div style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--text-secondary)', fontStyle: 'italic' }}>
+                    No hay comentarios escritos para este módulo en la vista seleccionada.
+                  </div>
+                ) : (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1rem' }}>
+                    {(template.openQuestions || []).map((oq) => {
+                      const list = selectedOpenCommentsByQuestion[oq.id] || [];
+                      return (
+                        <div key={oq.id} style={styles.commentGroupBox}>
+                          <h3 style={{ fontSize: '0.9rem', fontWeight: '700', color: '#c4b5fd', marginBottom: '0.75rem', lineHeight: '1.35' }}>
+                            {oq.label}
+                          </h3>
+                          {list.length === 0 ? (
+                            <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', fontStyle: 'italic' }}>
+                              Sin comentarios en este apartado.
+                            </p>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                              {list.map((c, idx) => {
+                                const campName =
+                                  selectedView === 'FINAL'
+                                    ? campaigns.find((cp) => cp.id === c.campanaId)?.titulo
+                                    : null;
+                                return (
+                                  <div key={idx} style={styles.commentBubble}>
+                                    <p style={{ color: 'var(--text-primary)', fontSize: '0.88rem', lineHeight: '1.5', whiteSpace: 'pre-wrap' }}>
+                                      "{c.text}"
+                                    </p>
+                                    {campName && (
+                                      <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', display: 'block', marginTop: '4px' }}>
+                                        {campName}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+const styles = {
+  header: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '1rem',
+    marginBottom: '1.5rem'
+  },
+  title: {
+    fontSize: '2.1rem',
+    fontWeight: '800',
+    background: 'linear-gradient(135deg, #fff 0%, #a5b4fc 100%)',
+    WebkitBackgroundClip: 'text',
+    WebkitTextFillColor: 'transparent',
+    marginBottom: '0.25rem'
+  },
+  subtitle: {
+    color: 'var(--text-secondary)',
+    fontSize: '0.95rem'
+  },
+  smallLabel: {
+    fontSize: '0.72rem',
+    fontWeight: '700',
+    color: 'var(--text-secondary)',
+    textTransform: 'uppercase',
+    letterSpacing: '0.05em'
+  },
+  evalBar: {
+    display: 'flex',
+    gap: '0.6rem',
+    flexWrap: 'wrap',
+    marginBottom: '1.25rem'
+  },
+  evalPill: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '8px',
+    padding: '0.55rem 1rem',
+    borderRadius: '10px',
+    background: 'rgba(255,255,255,0.04)',
+    border: '1px solid var(--border-color)',
+    color: 'var(--text-secondary)',
+    cursor: 'pointer',
+    fontWeight: '600',
+    fontSize: '0.86rem',
+    fontFamily: 'inherit'
+  },
+  evalPillActive: {
+    background: 'rgba(99, 102, 241, 0.18)',
+    border: '1px solid var(--accent-primary)',
+    color: '#fff'
+  },
+  modulesStrip: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fill, minmax(235px, 1fr))',
+    gap: '0.9rem'
+  },
+  moduleSelectorCard: {
+    padding: '1rem',
+    borderRadius: '14px',
+    cursor: 'pointer',
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    fontFamily: 'inherit',
+    transition: 'all 0.2s'
+  },
+  siglaChip: {
+    padding: '0.18rem 0.55rem',
+    borderRadius: '6px',
+    background: 'rgba(99, 102, 241, 0.16)',
+    border: '1px solid rgba(99, 102, 241, 0.3)',
+    color: '#a5b4fc',
+    fontWeight: '800',
+    fontSize: '0.8rem'
+  },
+  kpiRow: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+    gap: '1rem'
+  },
+  kpiCard: {
+    padding: '1.25rem 1.4rem',
+    borderRadius: '16px'
+  },
+  itemRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '1rem',
+    flexWrap: 'wrap',
+    padding: '0.65rem 0.85rem',
+    borderRadius: '10px',
+    background: 'rgba(255, 255, 255, 0.02)',
+    border: '1px solid rgba(255, 255, 255, 0.05)'
+  },
+  barTrack: {
+    width: '100%',
+    height: '8px',
+    borderRadius: '6px',
+    background: 'rgba(255, 255, 255, 0.07)',
+    overflow: 'hidden'
+  },
+  scoreBox: {
+    minWidth: '48px',
+    textAlign: 'center',
+    padding: '0.28rem 0.5rem',
+    borderRadius: '8px',
+    fontWeight: '800',
+    fontSize: '0.92rem'
+  },
+  trendPill: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '3px',
+    padding: '2px 6px',
+    borderRadius: '6px',
+    fontSize: '0.72rem',
+    fontWeight: '700',
+    whiteSpace: 'nowrap'
+  },
+  commentGroupBox: {
+    padding: '1rem',
+    borderRadius: '12px',
+    background: 'rgba(255, 255, 255, 0.02)',
+    border: '1px solid rgba(255, 255, 255, 0.06)'
+  },
+  commentBubble: {
+    padding: '0.7rem 0.85rem',
+    borderRadius: '10px',
+    background: 'rgba(139, 92, 246, 0.08)',
+    border: '1px solid rgba(139, 92, 246, 0.18)'
+  }
+};
