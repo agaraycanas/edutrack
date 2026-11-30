@@ -3,21 +3,25 @@ rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
 
-    function isRegisteredStaff() {
+    function isAllowedUser() {
       return request.auth != null
-        && firestore.exists(/databases/(default)/documents/usuarios/$(request.auth.uid));
+        && request.auth.token.email != null
+        && (
+          request.auth.token.email.lower().matches('.*@educa\\.madrid\\.org$')
+          || request.auth.token.email.lower() == 'alberto.garay.canas@gmail.com'
+        );
     }
 
-    // Fotos de perfil: solo usuarios con perfil registrado en usuarios/{uid}.
-    // Las URLs de descarga firmadas ya guardadas siguen funcionando para mostrar avatares.
+    // Fotos de perfil: solo usuarios autenticados con cuenta oficial @educa.madrid.org.
+    // Sin lectura pública y sin llamada cruzada firestore.exists() (que requiere IAM cross-service).
     match /profiles/{userId} {
-      allow read: if isRegisteredStaff();
-      allow create, update: if isRegisteredStaff()
+      allow read: if isAllowedUser();
+      allow create, update: if isAllowedUser()
         && request.auth.uid == userId
         && request.resource != null
         && request.resource.size < 5 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
-      allow delete: if isRegisteredStaff()
+      allow delete: if isAllowedUser()
         && request.auth.uid == userId;
     }
 

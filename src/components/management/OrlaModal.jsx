@@ -6,6 +6,7 @@ import {
   getUserInitials,
   hasRealPhoto
 } from '../../utils/nameUtils';
+import { resolveProfilePhotoUrl } from '../../utils/storagePhotoUtils';
 
 const AVATAR_COLORS = [
   '#4f46e5', '#0284c7', '#0d9488', '#059669',
@@ -103,6 +104,8 @@ export default function OrlaModal({
   selectedIesId
 }) {
   const [downloading, setDownloading] = useState(false);
+  const [resolvedUrls, setResolvedUrls] = useState({});
+  const [failedPhotoIds, setFailedPhotoIds] = useState({});
 
   const { heads, members } = useMemo(() => {
     const headList = [];
@@ -176,12 +179,19 @@ export default function OrlaModal({
       height - (outerBorder + 14) * 2
     );
 
-    // Precargar imágenes en paralelo
+    // Precargar imágenes en paralelo (renovando token vía SDK autenticado si falla)
     const allUsers = [...heads, ...members];
     const loadedEntries = await Promise.all(
       allUsers.map(async (u) => {
-        if (!hasRealPhoto(u)) return [u.id, null];
-        const img = await loadImageForCanvas(u.foto || u.avatar);
+        const candidateUrl = resolvedUrls[u.id] || u.foto || u.avatar;
+        if (!hasRealPhoto({ foto: candidateUrl })) return [u.id, null];
+        let img = await loadImageForCanvas(candidateUrl);
+        if (!img) {
+          const freshUrl = await resolveProfilePhotoUrl(u.id, candidateUrl);
+          if (freshUrl && freshUrl !== candidateUrl) {
+            img = await loadImageForCanvas(freshUrl);
+          }
+        }
         return [u.id, img];
       })
     );
@@ -382,9 +392,21 @@ export default function OrlaModal({
   };
 
   const renderPortrait = (user, isHead = false) => {
-    const hasPhoto = hasRealPhoto(user);
+    const photoSrc = resolvedUrls[user.id] || user.foto || user.avatar;
+    const hasPhoto = !failedPhotoIds[user.id] && hasRealPhoto({ foto: photoSrc });
     const shortName = formatShortName(user.nombre, user.apellidos);
     const boxStyle = isHead ? styles.headPhotoBox : styles.memberPhotoBox;
+
+    const handleOrlaImgError = async () => {
+      if (!resolvedUrls[user.id]) {
+        const freshUrl = await resolveProfilePhotoUrl(user.id, photoSrc);
+        if (freshUrl && freshUrl !== photoSrc) {
+          setResolvedUrls((prev) => ({ ...prev, [user.id]: freshUrl }));
+          return;
+        }
+      }
+      setFailedPhotoIds((prev) => ({ ...prev, [user.id]: true }));
+    };
 
     return (
       <div key={user.id} style={isHead ? styles.headCard : styles.memberCard}>
@@ -392,8 +414,9 @@ export default function OrlaModal({
           <div style={boxStyle}>
             {hasPhoto ? (
               <img
-                src={user.foto || user.avatar}
+                src={photoSrc}
                 alt={shortName}
+                onError={handleOrlaImgError}
                 style={styles.portraitImg}
               />
             ) : (

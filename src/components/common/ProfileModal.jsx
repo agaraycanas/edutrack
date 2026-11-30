@@ -5,7 +5,8 @@ import { doc, updateDoc } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import Modal from './Modal';
 import PhotoEditorModal from './PhotoEditorModal';
-import { normalizePersonName, hasRealPhoto } from '../../utils/nameUtils';
+import { normalizePersonName, hasRealPhoto, buildLocalInitialsAvatarDataUrl } from '../../utils/nameUtils';
+import { resolveProfilePhotoUrl, invalidateResolvedPhotoCache } from '../../utils/storagePhotoUtils';
 
 export default function ProfileModal({ isOpen, onClose, userProfile, onUpdate }) {
   const [nombre, setNombre] = useState('');
@@ -43,18 +44,20 @@ export default function ProfileModal({ isOpen, onClose, userProfile, onUpdate })
       setNombre(normalizedNombre);
       setApellidos(normalizedApellidos);
 
-      // Update Firestore
+      // Update Firestore (nunca guardar un blob: temporal de sesión)
       const userRef = doc(db, 'usuarios', auth.currentUser.uid);
-      await updateDoc(userRef, {
+      const isTemporaryBlob = typeof foto === 'string' && foto.startsWith('blob:');
+      const updatePayload = {
         nombre: normalizedNombre,
         apellidos: normalizedApellidos,
-        foto
-      });
+        ...(isTemporaryBlob ? {} : { foto })
+      };
+      await updateDoc(userRef, updatePayload);
 
       // Update Auth Profile (display name)
       await updateProfile(auth.currentUser, {
         displayName: `${normalizedNombre} ${normalizedApellidos}`,
-        photoURL: foto
+        ...(isTemporaryBlob ? {} : { photoURL: foto })
       });
 
       showMessage('Perfil actualizado correctamente');
@@ -94,13 +97,21 @@ export default function ProfileModal({ isOpen, onClose, userProfile, onUpdate })
   const handleConfirmEditedPhoto = async (blob) => {
     setUploading(true);
     try {
-      const storageRef = ref(storage, `profiles/${auth.currentUser.uid}`);
+      const uid = auth.currentUser.uid;
+      const storageRef = ref(storage, `profiles/${uid}`);
       await uploadBytes(storageRef, blob, { contentType: 'image/jpeg' });
       const downloadURL = await getDownloadURL(storageRef);
 
+      invalidateResolvedPhotoCache(uid);
+
+      // Persistir inmediatamente en Firestore y Auth para mantener sincronizado el token de Storage
+      await updateDoc(doc(db, 'usuarios', uid), { foto: downloadURL });
+      await updateProfile(auth.currentUser, { photoURL: downloadURL });
+
       setFoto(downloadURL);
       closePhotoEditor();
-      showMessage('Imagen ajustada y subida correctamente. No olvides guardar los cambios para aplicarlos.');
+      if (onUpdate) onUpdate();
+      showMessage('Foto actualizada correctamente.');
     } catch (error) {
       console.error('Error detallado en handleConfirmEditedPhoto:', error);
       let errorMsg = 'Error al subir la imagen';
@@ -110,6 +121,19 @@ export default function ProfileModal({ isOpen, onClose, userProfile, onUpdate })
     } finally {
       setUploading(false);
     }
+  };
+
+  const handleAvatarError = async (e) => {
+    const imgEl = e.currentTarget;
+    if (imgEl.dataset.retriedStorage !== '1' && auth.currentUser?.uid) {
+      imgEl.dataset.retriedStorage = '1';
+      const freshUrl = await resolveProfilePhotoUrl(auth.currentUser.uid, foto);
+      if (freshUrl && freshUrl !== foto) {
+        setFoto(freshUrl);
+        return;
+      }
+    }
+    imgEl.src = buildLocalInitialsAvatarDataUrl(nombre, apellidos);
   };
 
   const handleChangePassword = async (e) => {
@@ -201,9 +225,10 @@ export default function ProfileModal({ isOpen, onClose, userProfile, onUpdate })
                 />
                 <div style={styles.avatarWrapper}>
                   <img 
-                    src={foto || `https://ui-avatars.com/api/?name=${nombre}+${apellidos?.split(' ')[0]}&background=random&color=fff`} 
+                    src={foto || buildLocalInitialsAvatarDataUrl(nombre, apellidos)} 
                     alt="Vista previa" 
                     className="avatar-preview"
+                    onError={handleAvatarError}
                     style={{
                       ...styles.avatarPreview,
                       opacity: uploading ? 0.5 : 1

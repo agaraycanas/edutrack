@@ -2,7 +2,8 @@ import { useState, useEffect } from 'react';
 import { db, auth } from '../../config/firebase';
 import Modal from '../../components/common/Modal';
 import OrlaModal from '../../components/management/OrlaModal';
-import { normalizePersonName } from '../../utils/nameUtils';
+import { normalizePersonName, buildLocalInitialsAvatarDataUrl } from '../../utils/nameUtils';
+import { resolveProfilePhotoUrl } from '../../utils/storagePhotoUtils';
 import { 
   collection, 
   getDocs, 
@@ -606,15 +607,39 @@ export default function Users() {
                   <tr key={user.id} style={{ ...styles.tr, backgroundColor: isMe ? 'rgba(99, 102, 241, 0.1)' : 'transparent' }}>
                     <td style={{ ...styles.td, textAlign: 'center' }}>
                       <img 
-                        src={user.foto || user.avatar || 'https://via.placeholder.com/32'} 
+                        src={user.foto || user.avatar || buildLocalInitialsAvatarDataUrl(user.nombre, user.apellidos)} 
                         className="user-avatar-zoom"
                         style={styles.miniAvatar} 
                         alt="" 
-                        onClick={() => setModal({
-                          isOpen: true,
-                          title: `Foto de ${user.nombre}`,
-                          message: <div style={{ textAlign: 'center' }}><img src={user.foto || user.avatar || 'https://via.placeholder.com/200'} style={{ width: '250px', height: '250px', borderRadius: '20px', objectFit: 'cover', border: '4px solid var(--border-color)' }} /></div>
-                        })}
+                        onError={async (e) => {
+                          const imgEl = e.currentTarget;
+                          if (imgEl.dataset.retriedStorage !== '1') {
+                            imgEl.dataset.retriedStorage = '1';
+                            const freshUrl = await resolveProfilePhotoUrl(user.id, user.foto || user.avatar);
+                            if (freshUrl && freshUrl !== (user.foto || user.avatar)) {
+                              imgEl.src = freshUrl;
+                              setUsers(prev => prev.map(item => item.id === user.id ? { ...item, foto: freshUrl } : item));
+                              return;
+                            }
+                          }
+                          imgEl.src = buildLocalInitialsAvatarDataUrl(user.nombre, user.apellidos);
+                        }}
+                        onClick={(e) => {
+                          const displaySrc = e.currentTarget.src || user.foto || user.avatar || buildLocalInitialsAvatarDataUrl(user.nombre, user.apellidos);
+                          setModal({
+                            isOpen: true,
+                            title: `Foto de ${user.nombre}`,
+                            message: (
+                              <div style={{ textAlign: 'center' }}>
+                                <img
+                                  src={displaySrc}
+                                  onError={(ev) => { ev.currentTarget.src = buildLocalInitialsAvatarDataUrl(user.nombre, user.apellidos); }}
+                                  style={{ width: '250px', height: '250px', borderRadius: '20px', objectFit: 'cover', border: '4px solid var(--border-color)' }}
+                                />
+                              </div>
+                            )
+                          });
+                        }}
                       />
                     </td>
                     <td style={{ ...styles.td, fontWeight: isMe ? '700' : '400' }}>

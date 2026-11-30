@@ -4,6 +4,8 @@ import { auth, db } from '../config/firebase';
 import { doc, getDoc, collection, query, where, onSnapshot, getDocs, updateDoc } from 'firebase/firestore';
 import { useNavigate, Link, Outlet, useLocation } from 'react-router-dom';
 import ProfileModal from '../components/common/ProfileModal';
+import { buildLocalInitialsAvatarDataUrl } from '../utils/nameUtils';
+import { resolveProfilePhotoUrl } from '../utils/storagePhotoUtils';
 
 export default function DashboardLayout({ children }) {
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
@@ -596,11 +598,21 @@ export default function DashboardLayout({ children }) {
                 title="Editar mi perfil"
               >
                 <img 
-                  src={userProfile?.foto || `https://ui-avatars.com/api/?name=${userProfile?.nombre}+${userProfile?.apellidos?.split(' ')[0]}&background=random&color=fff`} 
+                  src={userProfile?.foto || buildLocalInitialsAvatarDataUrl(userProfile?.nombre, userProfile?.apellidos)} 
                   alt="Avatar" 
                   style={styles.avatar}
-                  onError={(e) => {
-                    e.target.src = `https://ui-avatars.com/api/?name=${userProfile?.nombre}+${userProfile?.apellidos?.split(' ')[0]}&background=random&color=fff`;
+                  onError={async (e) => {
+                    const imgEl = e.currentTarget;
+                    if (imgEl.dataset.retriedStorage !== '1' && auth.currentUser?.uid) {
+                      imgEl.dataset.retriedStorage = '1';
+                      const freshUrl = await resolveProfilePhotoUrl(auth.currentUser.uid, userProfile?.foto);
+                      if (freshUrl && freshUrl !== userProfile?.foto) {
+                        imgEl.src = freshUrl;
+                        setUserProfile(prev => (prev ? { ...prev, foto: freshUrl } : prev));
+                        return;
+                      }
+                    }
+                    imgEl.src = buildLocalInitialsAvatarDataUrl(userProfile?.nombre, userProfile?.apellidos);
                   }}
                 />
                 <div style={styles.userInfo}>

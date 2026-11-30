@@ -94,3 +94,24 @@ export const getUserInitials = (nombre, apellidos) => {
   const a = (apellidos || '').trim().charAt(0);
   return `${n}${a}`.toLocaleUpperCase('es-ES') || '?';
 };
+
+const AVATAR_PALETTE = [
+  '#4f46e5', '#0284c7', '#0d9488', '#059669',
+  '#d97706', '#dc2626', '#7c3aed', '#2563eb'
+];
+
+/**
+ * Genera un avatar SVG local en data URI con las iniciales del usuario,
+ * evitando enviar nombres a servicios externos de terceros.
+ */
+export const buildLocalInitialsAvatarDataUrl = (nombre = '', apellidos = '') => {
+  const initials = getUserInitials(nombre, apellidos);
+  const seed = `${nombre} ${apellidos}`.trim() || 'U';
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = seed.charCodeAt(i) + ((hash << 5) - hash);
+  }
+  const bg = AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length];
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" fill="${bg}"/><text x="50%" y="52%" dominant-baseline="middle" text-anchor="middle" fill="#ffffff" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="50" font-weight="700">${initials}</text></svg>`;
+  return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`;
+};

@@ -12,6 +12,12 @@ Este archivo se carga automáticamente al abrir el repositorio **EduTrack** en A
    - Si hay dudas o sugerencias fuera de alcance, pregunta antes.
 4. **Idioma**: Responde en español.
 
+## Requisitos Permanentes de Seguridad, Privacidad y Arquitectura
+
+- **Cumplimiento Comunidad de Madrid (obligatorio en todo desarrollo futuro)**: Todo lo que se implemente a partir de ahora debe plegarse estrictamente a los requerimientos de seguridad y privacidad de la Comunidad de Madrid (RGPD, LOPDGDD, AEPD, ENS y directrices de la DPD de la Consejería de Educación / EducaMadrid; ver `docs/PRIVACIDAD_Y_NORMATIVA.md`).
+  - No debilitar reglas de acceso (`firestore.rules` / `storage.rules`), no introducir telemetría/analítica externa ni exponer datos personales (especialmente de alumnado) a terceros no autorizados.
+- **Preparación para migración a EducaMadrid**: Está prevista a corto plazo una migración desde Firestore hacia un espacio/servidor en **EducaMadrid**. Evitar acoplamientos innecesarios a servicios propietarios de Firebase/Google y mantener la lógica de negocio y acceso a datos lo más limpia y desacoplada posible.
+
 ## Continuidad entre Sesiones y Equipos
 
 Para mantener el contexto sincronizado entre cualquier ubicación vía Git:
