@@ -2,8 +2,348 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // =========================================================
+    // FUNCIONES AUXILIARES DE AUTENTICACIÓN Y RBAC
+    // =========================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function authEmail() {
+      return request.auth != null && request.auth.token.email != null
+        ? request.auth.token.email.lower()
+        : '';
+    }
+
+    function isBootstrapSuperAdmin() {
+      return isSignedIn() && (
+        authEmail() == 'alberto.garay.canas@gmail.com' ||
+        authEmail() == 'agaraycanas@educa.madrid.org'
+      );
+    }
+
+    function isAllowedEmail() {
+      return isSignedIn() && (
+        authEmail().matches('.*@educa\\.madrid\\.org$') ||
+        isBootstrapSuperAdmin()
+      );
+    }
+
+    function hasActiveRoleAt(roles, idx, allowedRoles) {
+      return roles.size() > idx
+        && roles[idx] is map
+        && roles[idx].get('estado', '') == 'activo'
+        && roles[idx].get('rol', '') in allowedRoles;
+    }
+
+    function hasRoleInList(roles, allowedRoles) {
+      return hasActiveRoleAt(roles, 0, allowedRoles)
+        || hasActiveRoleAt(roles, 1, allowedRoles)
+        || hasActiveRoleAt(roles, 2, allowedRoles)
+        || hasActiveRoleAt(roles, 3, allowedRoles)
+        || hasActiveRoleAt(roles, 4, allowedRoles)
+        || hasActiveRoleAt(roles, 5, allowedRoles)
+        || hasActiveRoleAt(roles, 6, allowedRoles)
+        || hasActiveRoleAt(roles, 7, allowedRoles);
+    }
+
+    function hasAnyActiveRoleImpl(allowedRoles) {
+      let uDoc = get(/databases/$(database)/documents/usuarios/$(request.auth.uid));
+      return uDoc != null
+        && uDoc.data != null
+        && uDoc.data.get('roles', []) is list
+        && hasRoleInList(uDoc.data.roles, allowedRoles);
+    }
+
+    function hasAnyActiveRole(allowedRoles) {
+      return isSignedIn() && hasAnyActiveRoleImpl(allowedRoles);
+    }
+
+    // Personal docente o directivo con al menos un rol activo en usuarios/{uid}
+    function isStaff() {
+      return hasAnyActiveRole(['profesor', 'jefe_departamento', 'jefe_estudios', 'superadmin']);
+    }
+
+    // Responsables de gestión (Jefe de Departamento, Jefe de Estudios, Superadmin)
+    function isManager() {
+      return hasAnyActiveRole(['jefe_departamento', 'jefe_estudios', 'superadmin']);
+    }
+
+    // Dirección / Administración global
+    function isAdmin() {
+      return hasAnyActiveRole(['jefe_estudios', 'superadmin']);
+    }
+
+    function isSuperAdmin() {
+      return hasAnyActiveRole(['superadmin']);
+    }
+
+    function isAllowedUser() {
+      return isAllowedEmail() || isStaff();
+    }
+
+    function isSurveyInstanceOpen(instanciaId) {
+      let inst = get(/databases/$(database)/documents/encuesta_instancias/$(instanciaId));
+      return inst != null && inst.data != null && inst.data.get('estado', '') == 'abierta';
+    }
+
+    // =========================================================
+    // USUARIOS Y SOLICITUDES DE ACCESO
+    // =========================================================
+
+    match /usuarios/{userId} {
+      // Cualquier usuario autenticado puede consultar su propio doc para saber si tiene perfil docente.
+      // Solo el personal activo puede listar o consultar perfiles de compañeros.
+      allow get: if isSignedIn() && (request.auth.uid == userId || isStaff());
+      allow list: if isStaff();
+
+      // Registro inicial propio: sin roles asignados (pendiente de aprobación), salvo superadmin inicial.
+      allow create: if isAllowedEmail()
+        && request.auth.uid == userId
+        && request.resource.data.get('email', '').lower() == authEmail()
+        && (request.resource.data.get('roles', null) == [] || isBootstrapSuperAdmin());
+
+      // Auto-edición de perfil propio SIN poder alterar 'roles' ni 'email', o gestión por responsables.
+      allow update: if (
+          isSignedIn()
+          && request.auth.uid == userId
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['roles', 'email'])
+        ) || isManager();
+
+      allow delete: if isSuperAdmin();
+    }
+
+    match /solicitudes/{solicitudId} {
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isManager());
+      allow create: if isAllowedEmail()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.estado == 'pendiente'
+        && request.resource.data.rol in ['profesor', 'jefe_departamento', 'jefe_estudios'];
+      allow update, delete: if isManager();
+    }
+
+    // Cola de envío de correos (Trigger Email): solo responsables al aprobar/rechazar
+    match /mail/{mailId} {
+      allow create: if isManager();
+      allow read, update, delete: if isSuperAdmin();
+    }
+
+    // =========================================================
+    // CATÁLOGO INSTITUCIONAL Y ESTRUCTURA ACADÉMICA
+    // =========================================================
+
+    // Lectura permitida a usuarios con correo autorizado (necesaria en pantalla de Registro)
+    match /ies/{iesId} {
+      allow read: if isAllowedUser();
+      allow write: if isAdmin();
+    }
+
+    match /departamentos/{deptId} {
+      allow read: if isAllowedUser();
+      allow write: if isManager();
+    }
+
+    // Solo personal docente/directivo activo
+    match /cursos_academicos/{docId} {
+      allow read: if isStaff();
+      allow write: if isManager();
+    }
+
+    match /festivos/{docId} {
+      allow read: if isStaff();
+      allow write: if isManager();
+    }
+
+    match /oferta_educativa/{docId} {
+      allow read: if isStaff();
+      allow write: if isSuperAdmin();
+    }
+
+    match /ies_estudios/{docId} {
+      allow read: if isStaff();
+      allow write: if isManager();
+    }
+
+    match /ies_asignaturas/{docId} {
+      allow read: if isStaff();
+      allow write: if isManager();
+    }
+
+    match /ies_grupos/{docId} {
+      allow read: if isStaff();
+      allow write: if isManager();
+    }
+
+    match /ies_imparticiones/{docId} {
+      allow read: if isStaff();
+      allow write: if isManager();
+    }
+
+    match /ies_departamento_config/{docId} {
+      allow read: if isStaff();
+      allow write: if isManager();
+    }
+
+    // =========================================================
+    // GESTIÓN DOCENTE (SOLO PERSONAL ACTIVO)
+    // =========================================================
+
+    match /ies_programacion_temas/{docId} {
+      allow read, write: if isStaff();
+    }
+
+    match /profesor_programaciones/{docId} {
+      allow read, write: if isStaff();
+    }
+
+    match /profesor_horarios/{docId} {
+      allow read, write: if isStaff();
+    }
+
+    match /profesor_ausencias/{docId} {
+      allow read: if isStaff();
+      allow create: if isStaff() && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if isStaff() && (resource.data.userId == request.auth.uid || isManager());
+    }
+
+    // Colección legacy en migración desde Absences.jsx
+    match /ausencias/{docId} {
+      allow read, delete: if isStaff() && (resource.data.userId == request.auth.uid || isManager());
+      allow create, update: if false;
+    }
+
+    // Comprobaciones de integridad referencial legacy (solo lectura para responsables)
+    match /ies_grupos_asignaturas/{docId} {
+      allow read: if isManager();
+      allow write: if false;
+    }
+    match /ies_horarios/{docId} {
+      allow read: if isManager();
+      allow write: if false;
+    }
+    match /ies_calificaciones/{docId} {
+      allow read: if isManager();
+      allow write: if false;
+    }
+    match /ies_unidades_didacticas/{docId} {
+      allow read: if isManager();
+      allow write: if false;
+    }
+
+    // =========================================================
+    // CENSO DE ALUMNADO (ACCESO MÍNIMO PARA EL ALUMNO)
+    // =========================================================
+
+    match /ies_grupos_alumnos/{docId} {
+      // El alumno SOLO puede leer su propio registro (consulta filtrada por su email verificado).
+      // No puede listar ni leer datos de ningún compañero ni modificar nada.
+      allow read: if isStaff()
+        || (isAllowedEmail() && resource.data.email == authEmail());
+      allow write: if isStaff();
+    }
+
+    match /ies_grupos_censo/{grupoId} {
+      allow read: if isStaff();
+      // Solo responsables pueden desbloquear un grupo ya bloqueado
+      allow create, update: if isStaff() && (
+        resource == null
+        || resource.data.get('locked', false) == false
+        || isManager()
+      );
+      allow delete: if isManager();
+    }
+
+    match /ies_imparticion_alumnos/{imparticionId} {
+      // Listado para alumnos restringido estrictamente a módulos donde figuren como extraEmails
+      allow list: if isStaff()
+        || (isAllowedEmail() && authEmail() in resource.data.extraEmails);
+
+      // Lectura puntual necesaria en StudentSurveys para comprobar si está excluido de un módulo de su grupo
+      allow get: if isStaff()
+        || (isAllowedEmail() && (
+          resource == null
+          || authEmail() in resource.data.get('extraEmails', [])
+          || (
+            resource.data.get('grupoId', '') != ''
+            && exists(/databases/$(database)/documents/ies_grupos_alumnos/$(resource.data.grupoId + '__' + authEmail().replace('[^a-z0-9]', '_')))
+          )
+        ));
+
+      allow write: if isStaff();
+    }
+
+    // =========================================================
+    // ENCUESTAS DE CALIDAD DOCENTE
+    // =========================================================
+
+    match /encuesta_plantillas/{plantillaId} {
+      allow read: if isAllowedUser();
+      allow write: if isManager();
+    }
+
+    match /encuesta_campanas/{campanaId} {
+      allow read: if isStaff();
+      allow write: if isManager();
+    }
+
+    match /encuesta_instancias/{instanciaId} {
+      allow read: if isAllowedUser();
+      allow create, delete: if isManager();
+
+      // El alumno solo puede incrementar respuestasCount en +1 en una instancia abierta
+      allow update: if isManager() || (
+        isAllowedEmail()
+        && resource.data.get('estado', '') == 'abierta'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['respuestasCount', 'updatedAt'])
+        && request.resource.data.respuestasCount == resource.data.get('respuestasCount', 0) + 1
+      );
+    }
+
+    match /encuesta_participaciones/{participationId} {
+      allow read: if isAllowedUser();
+      allow create: if isAllowedEmail()
+        && request.resource.data.keys().hasOnly(['iesId', 'campanaId', 'instanciaId', 'emailHash', 'submittedDay'])
+        && participationId == request.resource.data.instanciaId + '__' + request.resource.data.emailHash
+        && isSurveyInstanceOpen(request.resource.data.instanciaId);
+      allow update: if false;
+      allow delete: if isManager();
+    }
+
+    match /encuesta_respuestas/{respuestaId} {
+      // Los alumnos NUNCA pueden leer, modificar ni borrar respuestas
+      allow read: if isStaff() && (resource.data.profesorId == request.auth.uid || isManager());
+      allow create: if isAllowedEmail()
+        && request.resource.data.keys().hasOnly([
+          'iesId', 'cursoAcademicoId', 'departamento', 'campanaId',
+          'instanciaId', 'imparticionId', 'grupoId', 'grupoNombre',
+          'asignaturaSigla', 'profesorId', 'ratings', 'submittedDay'
+        ])
+        && isSurveyInstanceOpen(request.resource.data.instanciaId);
+      allow update: if false;
+      allow delete: if isManager();
+    }
+
+    match /encuesta_comentarios_privados/{commentId} {
+      // Comentarios abiertos privados: solo lectura por el profesor evaluado (o manager al borrar campaña)
+      allow read: if isStaff() && (resource.data.profesorId == request.auth.uid || isManager());
+      allow create: if isAllowedEmail()
+        && request.resource.data.keys().hasOnly([
+          'iesId', 'cursoAcademicoId', 'campanaId', 'instanciaId',
+          'imparticionId', 'profesorId', 'openAnswers', 'submittedDay'
+        ])
+        && isSurveyInstanceOpen(request.resource.data.instanciaId);
+      allow update: if false;
+      allow delete: if isManager();
+    }
+
+    // =========================================================
+    // DENEGACIÓN POR DEFECTO
+    // =========================================================
+
     match /{document=**} {
-      allow read, write: if request.auth != null;
+      allow read, write: if false;
     }
   }
 }

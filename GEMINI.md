@@ -1,0 +1,23 @@
+# EduTrack — Reglas de Workspace y Memoria Persistente (Antigravity)
+
+Este archivo se carga automáticamente al abrir el repositorio **EduTrack** en Antigravity desde cualquier equipo o ubicación.
+
+## Reglas de Interacción (Obligatorias)
+
+1. **Imágenes sin texto**: Si el usuario envía una o varias imágenes **sin texto**, responde únicamente con la frase **"Esperando audio"** y no realices ninguna otra acción.
+2. **Comandos Git**: Cuando el usuario pida "Haz commit" (o similar), ejecuta siempre el flujo completo: `git add .`, `git commit -m "mensaje"` y `git push`.
+3. **Foco y concisión**:
+   - Cíñete estrictamente a lo solicitado en el turno actual.
+   - No repitas ni resumas tareas ya cerradas de sesiones anteriores salvo que el usuario lo pida.
+   - Si hay dudas o sugerencias fuera de alcance, pregunta antes.
+4. **Idioma**: Responde en español.
+
+## Continuidad entre Sesiones y Equipos
+
+Para mantener el contexto sincronizado entre cualquier ubicación vía Git:
+- Al iniciar trabajo sobre temas en curso o si el usuario retoma una sesión previa, consulta:
+  - `aicontext.md` — Estado general del proyecto, stack y arquitectura.
+  - `CONTINUATION_NOTES.md` — Bitácora activa de la última sesión y próximos pasos inmediatos.
+  - `docs/PRIVACIDAD_Y_NORMATIVA.md` — Análisis normativo (RGPD/LOPDGDD/AEPD/ENS/DPD Comunidad de Madrid/EducaMadrid), medidas ya aplicadas y opciones para datos de alumnos.
+  - `TODO.md` — Pendientes generales.
+- Cuando se cierren hitos relevantes o el usuario pida guardar contexto antes de hacer commit/push, actualiza `CONTINUATION_NOTES.md` (y `aicontext.md` / `docs/` si cambió la arquitectura o decisiones clave) para que cualquier otra sesión en otro equipo herede el estado exacto.

@@ -9,8 +9,7 @@ const firebaseConfig = {
   projectId: "edutrack-803e0",
   storageBucket: "edutrack-803e0.firebasestorage.app",
   messagingSenderId: "556182154739",
-  appId: "1:556182154739:web:a5cc1ff521cefbd503b686",
-  measurementId: "G-V2M9FBHFVX"
+  appId: "1:556182154739:web:a5cc1ff521cefbd503b686"
 };
 
 const app = initializeApp(firebaseConfig);
