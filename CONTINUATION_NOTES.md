@@ -2,7 +2,33 @@
 
 ---
 
-## Sesión Activa (30/11/2026 — Mañana en el trabajo) — Fotos Storage, Directrices permanentes y Alternativas a Firestore en EducaMadrid
+## Sesión Activa (01/12/2026 — Mañana) — Diseño Provisional de Encuestas Sin Censo ni Reparto Individual
+
+### Qué se ha analizado y decidido hoy (detalle completo en `docs/PRIVACIDAD_Y_NORMATIVA.md`, sección 6)
+Se revisaron alternativas provisionales en Firestore mientras se consigue alojamiento propio en EducaMadrid / servidor del IES, buscando evitar el reparto individual de tokens por Moodle:
+
+1. **Por qué se descartó `hash(correo)` / `hash(usuario) + hash(password)` como solución "anónima":**
+   - Para la AEPD sigue siendo **seudonimización** (dato personal) porque los usuarios `@educa.madrid.org` del grupo son enumerables.
+   - Sin contraseña permite suplantación; con contraseña propia de EduTrack vuelve el problema de cómo repartirla o evitar secuestro en el primer registro (y nunca se puede pedir la contraseña oficial de EducaMadrid).
+2. **Compromiso de las 3 opciones 100 % anónimas sin correo (0 PII):**
+   - **A. 1 QR/código compartido por grupo (24 h o más):** 100 % legal y asíncrono, pero no impide duplicados intencionados (incógnito / otro dispositivo).
+   - **B. Códigos aleatorios de 1 solo uso (hoja recortable o Moodle):** 100 % legal e impide duplicados, pero requiere reparto individual.
+   - **C. Dispensador presencial en clase (QR + PIN 3 min, tope = presentes):** 100 % legal y controla duplicados, pero exige coincidir en el aula.
+   - *(También se descartó la solicitud anónima con aprobación del profesor en Home porque el profe aprueba a ciegas y obliga al alumno a entrar dos veces).*
+3. **Enfoque provisional elegido para explorar e implementar: QR en Aula Virtual + PIN efímero por correo + Purga total al cerrar**
+   - **Paso 1:** El profesor (o jefe de dpto.) abre la encuesta → se genera **1 único QR/enlace** (con código de campaña + `salDeCampaña` aleatoria) para pegar en un post del Aula Virtual.
+   - **Paso 2:** El alumno entra, pone su `@educa.madrid.org` y una **Cloud Function en `europe-southwest1` (Madrid)** procesa el correo **solo en memoria** (sin escribirlo en Firestore ni en la colección `mail` ni en logs), envía un PIN temporal por SMTP y guarda únicamente `{ emailHash: HMAC-SHA256(salDeCampaña, email), pinHash, expiresAt }`.
+   - **Paso 3:** El alumno introduce el PIN y envía → se guarda la respuesta anónima sin vínculo alguno, se borra el PIN y se marca `emailHash` como quemado (sin censo permanente y sin Firebase Auth en EE. UU.).
+   - **Paso 4 (Cierre y purga):** **cada profesor puede cerrar sus propias encuestas** cuando quiera y **el jefe de departamento puede cerrar cualquiera que siga abierta** en todo momento (más cierre automático de seguridad, p. ej. 7 días). Al cerrar, **se eliminan todos los `emailHash` quemados, los PINs temporales y la `salDeCampaña`**.
+   - **Matiz normativo asumido como puente provisional:** existe un tratamiento efímero del correo en tránsito en Google Cloud (Madrid), mitigado con aviso breve al alumno (Art. 13 RGPD) y purga inmediata al cerrar mientras se migra al servidor del IES / EducaMadrid.
+
+### Próximo paso inmediato al retomar
+1. **Comprobar infraestructura actual en `edutrack-803e0`**: confirmar si hay **plan Blaze / Cloud Functions** activo y qué **servidor SMTP** está configurado actualmente (revisando la configuración vinculada a la colección `mail`), y probar si el SMTP de EducaMadrid acepta envíos desde Google Cloud sin bloqueos.
+2. **Definir permisos de cierre de encuestas**: habilitar cierre individual por profesor además del cierre global por jefe de departamento, con purga automática de hashes quemados y sal de campaña.
+
+---
+
+## Sesión Anterior (30/11/2026 — Mañana en el trabajo) — Fotos Storage, Directrices permanentes y Alternativas a Firestore en EducaMadrid
 
 ### Qué se ha hecho y desplegado hoy
 1. **Reglas permanentes en `GEMINI.md`**:

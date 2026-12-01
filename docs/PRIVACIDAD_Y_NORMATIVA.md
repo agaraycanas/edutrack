@@ -87,3 +87,33 @@ Elegir enfoque según hasta dónde quiera crecer EduTrack con datos de alumnado:
 ### Opción Nivel 3 — **Soberanía tecnológica total (alineada al 100% con EducaMadrid)**
 - Migrar backend a solución **Software Libre autohospedada** en servidor propio del IES (intranet/VPN) o infraestructura autorizada consultada con el CAU de EducaMadrid:
   - Alternativas ligeras: **PocketBase** (binario único SQLite + Auth + tiempo real similar a Firebase) o **Supabase self-hosted / PostgreSQL + API propia** en Docker/Linux (MAX).
+
+---
+
+## 6. Análisis de Alternativas Provisionales Sin Reparto Individual (Sesión 01/12/2026)
+
+Mientras se gestiona el alojamiento propio en EducaMadrid / servidor del IES, se analizaron alternativas para evitar repartir tokens individuales por Moodle:
+
+### Ideas analizadas y sus limitaciones
+1. **`hash(correo)` o `hash(usuario_educamadrid) + hash(password)` en Firestore (descartado como "anónimo"):**
+   - Resuelve sacar Firebase Auth de EE. UU. y (con contraseña) la suplantación, **pero** para la AEPD un hash determinista sobre un universo pequeño y enumerable (`@educa.madrid.org` de un grupo) sigue siendo **seudonimización** (dato personal, Art. 4.5 RGPD), no anonimización.
+   - Además, no se puede pedir la contraseña oficial de EducaMadrid; y una contraseña propia de EduTrack vuelve al problema de cómo entregarla o evitar que un compañero secuestre el registro inicial.
+2. **Solicitud anónima con aprobación del profesor en Home:**
+   - Si es anónima, el profesor no sabe quién la pide (aprueba a ciegas) y obliga al alumno a entrar dos veces. Solo tendría sentido como botón de *"Pedir reapertura"* para rezagados.
+3. **Compromiso de las 3 opciones 100 % anónimas (0 PII en Firestore):**
+   - **A. Un QR/código compartido por grupo (24 h o varios días):** 100 % legal (DPD) y asíncrono sin reparto individual, con tope `numAlumnos` y bloqueo `localStorage`, pero **no impide duplicados intencionados** (modo incógnito / otro dispositivo).
+   - **B. Códigos aleatorios de 1 solo uso (hoja recortable en aula o Moodle):** 100 % legal e impide duplicados, pero requiere reparto individual.
+   - **C. Dispensador presencial en clase (QR + PIN de 2–5 min con tope = asistentes):** 100 % legal, sin reparto y control casi total de duplicados, pero requiere coincidir 2–5 min en el aula.
+
+### Propuesta Provisional Seleccionada para Estudiar: **QR en Aula Virtual + PIN Efímero por Correo + Purga Total al Cerrar**
+Flujo diseñado en la sesión del 01/12/2026:
+1. **Apertura (Profesor o Jefe de Dpto.):** se abre la encuesta y se genera **1 único QR/enlace** (con código de campaña y una **`salDeCampaña` aleatoria**) para publicar en un post del Aula Virtual (un solo enlace para todo el grupo, 100 % asíncrono).
+2. **Solicitud de PIN:** el alumno accede, introduce su `@educa.madrid.org` y una **Cloud Function en `europe-southwest1` (Madrid)** procesa el correo **solo en memoria** (sin escribirlo jamás en Firestore, ni en la colección `mail`, ni en `console.log`), envía un PIN de un solo uso por SMTP y guarda en Firestore únicamente `{ emailHash: HMAC-SHA256(salDeCampaña, email), pinHash, expiresAt }`.
+3. **Envío anónimo:** el alumno introduce el PIN y envía la encuesta; la función valida el PIN, guarda la respuesta **sin vínculo alguno**, borra el PIN temporal y marca `emailHash` como quemado (evita duplicados y suplantación sin censo ni Firebase Auth).
+4. **Cierre y purga irreversible:** puede cerrar la encuesta **el propio profesor** (tan rápido o lento como quiera), **el jefe de departamento** (puede cerrar cualquier encuesta abierta en cualquier momento) o un **cierre automático de seguridad** (p. ej. a los 7 días). Al cerrar, **se eliminan todos los `emailHash` quemados, los PINs temporales y la `salDeCampaña`**, dejando únicamente respuestas 100 % anónimas.
+
+#### Ajustes y verificaciones necesarias para esta vía
+- **No usar la colección `mail` de Firestore** para enviar el PIN (porque persistiría el correo en claro); enviar directamente desde Cloud Function en Madrid por SMTP.
+- **Control de grupo sin censo:** combinar el código de campaña del QR (publicado dentro del curso de Moodle) + validación `@educa.madrid.org` + tope `maxRespuestas = numAlumnos`.
+- **Matiz normativo honesto:** aunque la minimización es máxima (sin censo, sin Firebase Auth en EE. UU., sin nombres y purga al cerrar), sigue existiendo un tratamiento efímero del correo en tránsito en Google Cloud (Madrid). Mitigación: aviso Art. 13 RGPD en la pantalla del alumno y carácter estrictamente provisional mientras se migra al servidor del IES / EducaMadrid.
+- **Próximo paso técnico inmediato:** verificar si el proyecto Firebase (`edutrack-803e0`) tiene activo **plan Blaze / Cloud Functions** y comprobar qué **servidor SMTP** se está usando (y si el SMTP de EducaMadrid acepta envíos desde Google Cloud sin bloqueo/rate-limit).
