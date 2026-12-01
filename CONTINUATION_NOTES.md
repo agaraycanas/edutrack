@@ -28,10 +28,13 @@ Se revisaron alternativas provisionales en Firestore mientras se consigue alojam
    - Verificado que la extensión `firebase/firestore-send-email` (v0.2.8, que además Firebase retirará el 31/03/2027) estaba usando el **Gmail personal** (`alberto.garay.canas@gmail.com@smtp.gmail.com:465`), que **no** conviene usar para PINs a alumnos por normativa DPD.
    - Creada carpeta `functions/` en el repo (`europe-southwest1`, Node.js 22, `nodemailer`) con función temporal de diagnóstico `testEducaMadridSmtp` (protegida solo para admin) y secretos `SMTP_USER` / `SMTP_PASS` en **Firebase Secret Manager**.
    - **Resultado de la prueba SMTP desde Google Cloud (Madrid):** `smtp01.educa.madrid.org` **SÍ acepta conexiones** desde `europe-southwest1` en puertos `465` y `587` (sin bloqueo de IP), pero devolvió `EAUTH 535 - Invalid login` tanto con `solo_usuario` como con `correo_completo` porque la cuenta tiene **2FA activado con FreeOTP**.
-2. **Qué comprobar esta tarde en casa (20 segundos)**:
-   - Entrar en el panel de **Mi cuenta / Seguridad / Doble factor** de EducaMadrid (o ajustes del Correo EducaMadrid) y ver si permite generar una **«Contraseña de aplicación»** para clientes SMTP/IMAP.
-   - **Si existe:** actualizar `SMTP_PASS` con esa contraseña de aplicación, redesplegar `testEducaMadridSmtp` y probar `await window.testEducaSmtp(465)` en DevTools (`localhost:5173/home`). Si entra, arrancamos la implementación completa (`requestSurveyPin`, `submitAnonymousSurvey`, `closeAndPurgeSurvey` + purga programada + UI QR/PIN/cierre). *(Recordar retirar `testEducaMadridSmtp` y `window.testEducaSmtp` una vez verificada la prueba).*
-   - **Si NO existe contraseña de aplicación en EducaMadrid con 2FA:** decidir entre usar una cuenta departamental sin 2FA o pasar directamente a la vía 100 % anónima sin correo (Opción A o C en `docs/PRIVACIDAD_Y_NORMATIVA.md`, 0 PII).
+2. **Confirmado en EducaMadrid (`empieza.educa.madrid.org/mis-datos` y `correoweb.educa.madrid.org`)**:
+   - EducaMadrid **no dispone de «contraseñas de aplicación»** para SMTP/IMAP.
+   - El aviso oficial de `Seguridad 2FA` indica: *"Estás en la red de EducaMadrid y no necesitas autenticación de doble factor (2FA)"*, lo que explica por qué desde **Google Cloud** (fuera de la red de EducaMadrid) `smtp01.educa.madrid.org` rechaza el login con `535 authentication failure`, mientras que desde un **servidor dentro del propio IES** sí funcionaría sin 2FA.
+3. **Qué decidir esta tarde en casa**:
+   - Como no se puede usar el SMTP de EducaMadrid desde Google Cloud (y no debemos usar Gmail personal para correos de alumnos por normativa DPD), elegir entre:
+     - **Vía inmediata 100 % anónima y 0 PII en Firebase (sin correo):** implementar **Opción A** (1 QR por grupo en Aula Virtual con tope `numAlumnos` + bloqueo local) y/o **Opción C** (dispensador presencial en clase con QR + PIN de 2–5 min) + **cierre individual por profesor / jefe de dpto.** (y retirar la función temporal `testEducaMadridSmtp` + `window.testEducaSmtp`).
+     - **O avanzar en la capa `src/services/`** para preparar la migración al **servidor propio del IES** (donde además el correo SMTP de EducaMadrid sí funciona sin 2FA por estar dentro de la red de EducaMadrid).
 
 ---
 
