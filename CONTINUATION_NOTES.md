@@ -22,9 +22,16 @@ Se revisaron alternativas provisionales en Firestore mientras se consigue alojam
    - **Paso 4 (Cierre y purga):** **cada profesor puede cerrar sus propias encuestas** cuando quiera y **el jefe de departamento puede cerrar cualquiera que siga abierta** en todo momento (más cierre automático de seguridad, p. ej. 7 días). Al cerrar, **se eliminan todos los `emailHash` quemados, los PINs temporales y la `salDeCampaña`**.
    - **Matiz normativo asumido como puente provisional:** existe un tratamiento efímero del correo en tránsito en Google Cloud (Madrid), mitigado con aviso breve al alumno (Art. 13 RGPD) y purga inmediata al cerrar mientras se migra al servidor del IES / EducaMadrid.
 
-### Próximo paso inmediato al retomar
-1. **Comprobar infraestructura actual en `edutrack-803e0`**: confirmar si hay **plan Blaze / Cloud Functions** activo y qué **servidor SMTP** está configurado actualmente (revisando la configuración vinculada a la colección `mail`), y probar si el SMTP de EducaMadrid acepta envíos desde Google Cloud sin bloqueos.
-2. **Definir permisos de cierre de encuestas**: habilitar cierre individual por profesor además del cierre global por jefe de departamento, con purga automática de hashes quemados y sal de campaña.
+### Próximo paso inmediato al retomar (actualizado 01/12/2026 — Mañana en el trabajo)
+1. **Infraestructura ya verificada y desplegada en `edutrack-803e0`**:
+   - Confirmado **plan Blaze + Cloud Functions v2 (Node.js 22) en `europe-southwest1` (Madrid)** activos.
+   - Verificado que la extensión `firebase/firestore-send-email` (v0.2.8, que además Firebase retirará el 31/03/2027) estaba usando el **Gmail personal** (`alberto.garay.canas@gmail.com@smtp.gmail.com:465`), que **no** conviene usar para PINs a alumnos por normativa DPD.
+   - Creada carpeta `functions/` en el repo (`europe-southwest1`, Node.js 22, `nodemailer`) con función temporal de diagnóstico `testEducaMadridSmtp` (protegida solo para admin) y secretos `SMTP_USER` / `SMTP_PASS` en **Firebase Secret Manager**.
+   - **Resultado de la prueba SMTP desde Google Cloud (Madrid):** `smtp01.educa.madrid.org` **SÍ acepta conexiones** desde `europe-southwest1` en puertos `465` y `587` (sin bloqueo de IP), pero devolvió `EAUTH 535 - Invalid login` tanto con `solo_usuario` como con `correo_completo` porque la cuenta tiene **2FA activado con FreeOTP**.
+2. **Qué comprobar esta tarde en casa (20 segundos)**:
+   - Entrar en el panel de **Mi cuenta / Seguridad / Doble factor** de EducaMadrid (o ajustes del Correo EducaMadrid) y ver si permite generar una **«Contraseña de aplicación»** para clientes SMTP/IMAP.
+   - **Si existe:** actualizar `SMTP_PASS` con esa contraseña de aplicación, redesplegar `testEducaMadridSmtp` y probar `await window.testEducaSmtp(465)` en DevTools (`localhost:5173/home`). Si entra, arrancamos la implementación completa (`requestSurveyPin`, `submitAnonymousSurvey`, `closeAndPurgeSurvey` + purga programada + UI QR/PIN/cierre). *(Recordar retirar `testEducaMadridSmtp` y `window.testEducaSmtp` una vez verificada la prueba).*
+   - **Si NO existe contraseña de aplicación en EducaMadrid con 2FA:** decidir entre usar una cuenta departamental sin 2FA o pasar directamente a la vía 100 % anónima sin correo (Opción A o C en `docs/PRIVACIDAD_Y_NORMATIVA.md`, 0 PII).
 
 ---
 
