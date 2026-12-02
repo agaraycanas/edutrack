@@ -6,6 +6,9 @@ Este archivo se carga automáticamente al abrir el repositorio **EduTrack** en A
 
 1. **Imágenes sin texto**: Si el usuario envía una o varias imágenes **sin texto**, responde únicamente con la frase **"Esperando audio"** y no realices ninguna otra acción.
 2. **Comandos Git**: Cuando el usuario pida "Haz commit" (o similar), ejecuta siempre el flujo completo: `git add .`, `git commit -m "mensaje"` y `git push`.
+   - **Etiquetas de ubicación**: Cuando se conozca desde qué equipo/ubicación se trabaja, incluir la etiqueta correspondiente (en el mensaje de commit o en `CONTINUATION_NOTES.md`):
+     - Trabajo (IES): **`Taller DAW2`**, **`Taller DAW1`**, y equipo del departamento *(etiqueta pendiente de confirmar por el usuario cuando trabaje desde allí)*.
+     - Casa: **`Estudio`** y **`Portátil`**.
 3. **Foco y concisión**:
    - Cíñete estrictamente a lo solicitado en el turno actual.
    - No repitas ni resumas tareas ya cerradas de sesiones anteriores salvo que el usuario lo pida.

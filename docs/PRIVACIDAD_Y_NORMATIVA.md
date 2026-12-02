@@ -117,3 +117,22 @@ Flujo diseñado en la sesión del 01/12/2026:
 - **Control de grupo sin censo:** combinar el código de campaña del QR (publicado dentro del curso de Moodle) + validación `@educa.madrid.org` + tope `maxRespuestas = numAlumnos`.
 - **Matiz normativo honesto:** aunque la minimización es máxima (sin censo, sin Firebase Auth en EE. UU., sin nombres y purga al cerrar), sigue existiendo un tratamiento efímero del correo en tránsito en Google Cloud (Madrid). Mitigación: aviso Art. 13 RGPD en la pantalla del alumno y carácter estrictamente provisional mientras se migra al servidor del IES / EducaMadrid.
 - **Próximo paso técnico inmediato:** verificar si el proyecto Firebase (`edutrack-803e0`) tiene activo **plan Blaze / Cloud Functions** y comprobar qué **servidor SMTP** se está usando (y si el SMTP de EducaMadrid acepta envíos desde Google Cloud sin bloqueo/rate-limit).
+
+---
+
+## 7. Evolución Tras Bloqueo SMTP/2FA: Lista Blanca Temporal de Hashes (Sesión 02/12/2026 — Taller DAW2)
+
+Al confirmarse que `smtp01.educa.madrid.org` exige 2FA (FreeOTP, sin contraseñas de aplicación) desde fuera de la red de EducaMadrid (impidiendo enviar PINs desde Google Cloud), se diseñó la siguiente arquitectura puente provisional sin censo permanente ni Firebase Auth de alumnos:
+
+1. **Carga efímera + Lista blanca de hashes en Cloud Function (`europe-southwest1`, Madrid):**
+   - Al abrir la encuesta, el profesor introduce los correos del módulo (p. ej. desde Moodle). La Cloud Function los procesa **solo en memoria** (sin guardarlos ni loguearlos), genera una `salDeCampaña` aleatoria (nunca expuesta al cliente) + un `idGrupoCampaña`, y almacena únicamente `{ hash: HMAC-SHA256(salDeCampaña, email + ":" + idGrupoCampaña), quemado: false }`.
+2. **Validación y voto anónimo:**
+   - El alumno entra por el QR del módulo y escribe su `@educa.madrid.org`. La Cloud Function valida pertenencia (el hash debe existir en la lista blanca → impide correos inventados) y unicidad (`quemado == false`), guarda la respuesta totalmente disociada y marca `quemado: true`.
+3. **Controles operativos del profesor:**
+   - **Rehabilitar:** permite desmarcar un hash concreto (`quemado: false`) a partir del correo si hubo error o suplantación por un compañero.
+   - **Rehacer encuesta:** borra todas las respuestas y hashes de esa instancia y republica con nueva `salDeCampaña` e `idGrupoCampaña`.
+4. **Cierre y purga irreversible:**
+   - Al cerrar la encuesta (profesor, jefe de departamento o cierre automático), se eliminan todos los hashes y la `salDeCampaña`.
+5. **Balance normativo:**
+   - Ningún correo en claro en Firestore; ni un volcado completo de BD expone datos identificativos; un ataque interno con lista previa + sal solo revelaría si alguien votó (nunca qué votó) mientras la encuesta esté abierta.
+   - Mientras la encuesta está abierta constituye **seudonimización temporal** (pasa a **100 % anónimo** al purgarse). Requiere mantener `salDeCampaña` solo en servidor, eliminar `ies_grupos_alumnos` / `ies_imparticion_alumnos` y Firebase Auth de alumnos, y mostrar aviso breve de transparencia (Art. 13 RGPD) en la vista del alumno.

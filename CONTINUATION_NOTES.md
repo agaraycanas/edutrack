@@ -2,7 +2,36 @@
 
 ---
 
-## Sesión Activa (01/12/2026 — Mañana) — Diseño Provisional de Encuestas Sin Censo ni Reparto Individual
+## Sesión Activa (02/12/2026 — Taller DAW2) — Encuestas: Lista Blanca Temporal de Hashes + Rehabilitar / Rehacer
+
+### Qué se ha discutido y consensuado en esta sesión
+Tras confirmar en la sesión anterior que el SMTP de EducaMadrid exige 2FA desde fuera de la red del IES (impidiendo enviar PINs por correo desde Cloud Functions en Google Cloud), se analizó cómo evitar tanto el reparto individual de códigos (Opción B) como los correos inventados (`prueba1@educa.madrid.org`) sin almacenar datos personales en claro en Firestore:
+
+1. **Descartado pedir el correo sin lista blanca ni PIN:** sin censo ni verificación por correo, cualquiera puede inventarse direcciones `@educa.madrid.org` y generar duplicados fácilmente, asumiendo roce con la DPD sin ganar protección real frente a la Opción A.
+2. **Nuevo diseño propuesto (candidato principal para implementar al retomar):**
+   - **Carga efímera al abrir encuesta (sin censo permanente):** al abrir una encuesta de un módulo, el profesor pega/importa el listado de correos de ese módulo (p. ej. desde Moodle). Se envían a una **Cloud Function en `europe-southwest1` (Madrid)** que los procesa **solo en memoria** (sin guardarlos ni loguearlos jamás).
+   - **Lista blanca temporal de hashes:** la Cloud Function genera una **`salDeCampaña` aleatoria** (guardada solo en servidor / colección inaccesible desde cliente) y un **`idGrupoCampaña`** por campaña/grupo, y calcula `HMAC-SHA256(salDeCampaña, email + ":" + idGrupoCampaña)` para cada alumno. En Firestore solo se almacena esa lista blanca `{ hash, quemado: false }` — **cero correos/nombres en la BD**.
+   - **Votación anónima:** el alumno entra por el QR/enlace del módulo, introduce su `@educa.madrid.org` y la Cloud Function recalcula su hash:
+     - Si no está en la lista blanca → rechazado (bloquea correos inventados y alumnos ajenos al grupo).
+     - Si ya está `quemado: true` → rechazado (bloquea duplicados).
+     - Si es válido → guarda la respuesta **totalmente disociada/anónima** y marca `quemado: true`.
+   - **Casos de uso de control para el profesor:**
+     - **«Rehabilitar»:** si un alumno no puede votar por error o porque un compañero le quemó su correo real, el profesor introduce el correo del afectado, la Cloud Function recalcula el hash y lo devuelve a `quemado: false`.
+     - **«Rehacer encuesta»:** ante irregularidades graves (p. ej. sabotaje), el profesor puede borrar todas las respuestas y hashes de esa instancia y republicarla con nueva `salDeCampaña` e `idGrupoCampaña` (pudiendo pasarla controlada en clase).
+   - **Cierre y purga total:** al cerrar la encuesta (el propio profesor, el jefe de departamento o cierre automático), **se eliminan todos los hashes y la `salDeCampaña`**, dejando únicamente respuestas 100 % anónimas.
+3. **Evaluación de seguridad y normativa asumida:**
+   - **Modelo de amenaza:** ningún atacante externo que volcara Firestore obtendría información personal; un atacante interno que ya conociera los correos del IES y además accediera a la sal mientras la campaña esté abierta solo podría saber *quién ha votado*, **nunca qué ha votado** (y al cerrar y purgar, ni eso).
+   - **Matiz normativo (RGPD / AEPD):** mientras la campaña esté abierta es **seudonimización temporal** (necesaria para validar/rehabilitar); al cerrar y purgar pasa a ser **100 % anónimo**. Mitigación obligatoria: `salDeCampaña` estrictamente solo en servidor, eliminar el censo permanente (`ies_grupos_alumnos` / `ies_imparticion_alumnos`) y Firebase Auth para alumnos, y mostrar aviso breve de transparencia (Art. 13 RGPD) al alumno.
+
+### Próximo paso inmediato al retomar (en cualquier Antigravity)
+- Confirmar luz verde sobre este diseño (**Lista blanca temporal de hashes + Rehabilitar + Rehacer + Cierre y purga**) y detallar el **plan de implementación** antes de tocar código:
+  1. Cloud Functions en `europe-southwest1` (Madrid) para abrir campaña/generar hashes, validar/enviar voto anónimo, rehabilitar, rehacer y cerrar/purgar (y retirar la función temporal `testEducaMadridSmtp` + `window.testEducaSmtp`).
+  2. Reglas de `firestore.rules` (colecciones de sal y hashes denegadas al cliente; solo Cloud Functions).
+  3. Cambios en vistas de Profesor (`ProfessorSurveys.jsx`), Jefe de Departamento (`DepartmentSurveys.jsx`) y Alumno (`StudentSurveys.jsx`, sin Firebase Auth y con aviso Art. 13 RGPD).
+
+---
+
+## Sesión Anterior (01/12/2026 — Mañana) — Diseño Provisional de Encuestas Sin Censo ni Reparto Individual
 
 ### Qué se ha analizado y decidido hoy (detalle completo en `docs/PRIVACIDAD_Y_NORMATIVA.md`, sección 6)
 Se revisaron alternativas provisionales en Firestore mientras se consigue alojamiento propio en EducaMadrid / servidor del IES, buscando evitar el reparto individual de tokens por Moodle:
