@@ -2,7 +2,7 @@ import { initializeApp } from "firebase/app";
 import { getFirestore } from "firebase/firestore";
 import { getAuth } from "firebase/auth";
 import { getStorage } from "firebase/storage";
-import { getFunctions, httpsCallable } from "firebase/functions";
+import { getFunctions } from "firebase/functions";
 
 const firebaseConfig = {
   apiKey: "AIzaSyCh4uBQgjuvjhVorTVjjiV27pVv8LX2pNk",
@@ -19,12 +19,3 @@ export const auth = getAuth(app);
 auth.languageCode = 'es';
 export const storage = getStorage(app);
 export const functions = getFunctions(app, 'europe-southwest1');
-
-if (import.meta.env.DEV && typeof window !== 'undefined') {
-  window.testEducaSmtp = async (port = 465) => {
-    const fn = httpsCallable(functions, 'testEducaMadridSmtp');
-    const res = await fn({ port });
-    console.log('Resultado SMTP EducaMadrid:', res.data);
-    return res.data;
-  };
-}

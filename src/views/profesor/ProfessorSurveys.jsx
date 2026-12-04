@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { db, auth } from '../../config/firebase';
 import {
   collection,
@@ -16,7 +16,12 @@ import {
   Check,
   Users,
   Lock,
-  ExternalLink
+  Unlock,
+  ExternalLink,
+  QrCode,
+  UserCheck,
+  RotateCcw,
+  SlidersHorizontal
 } from 'lucide-react';
 import {
   DEFAULT_SURVEY_TEMPLATE,
@@ -29,7 +34,8 @@ import {
   formatPercent,
   getScoreHeatmapStyle
 } from '../../utils/surveyMetrics';
-import { computeEffectiveStudents } from '../../utils/studentRosterUtils';
+import SurveyManageModal from '../../components/surveys/SurveyManageModal';
+import { PrivacyCryptoFooter } from '../../components/surveys/PrivacyCryptoModal';
 
 const TrendBadge = ({ delta }) => {
   const info = formatDelta(delta);
@@ -66,11 +72,16 @@ export default function ProfessorSurveys() {
   const [instances, setInstances] = useState([]);
   const [responses, setResponses] = useState([]);
   const [privateComments, setPrivateComments] = useState([]);
-  const [enrolledCountByImp, setEnrolledCountByImp] = useState({});
+  const [staffEmailsSet, setStaffEmailsSet] = useState(new Set());
 
   const [selectedView, setSelectedView] = useState('FINAL'); // 'FINAL' | campanaId
   const [selectedImpId, setSelectedImpId] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
+  const [manageModal, setManageModal] = useState({
+    isOpen: false,
+    instance: null,
+    initialMode: null
+  });
 
   const template = DEFAULT_SURVEY_TEMPLATE;
   const closedQuestions = useMemo(() => getAllClosedQuestions(template), [template]);
@@ -100,126 +111,105 @@ export default function ProfessorSurveys() {
   }, [activeIesId]);
 
   // 2. Cargar imparticiones, instancias, respuestas numéricas y comentarios privados del profesor
-  useEffect(() => {
+  const loadProfessorData = useCallback(async () => {
     if (!activeIesId || !selectedYearId || !auth.currentUser) return;
     const uid = auth.currentUser.uid;
-
-    const loadProfessorData = async () => {
-      setLoading(true);
-      try {
-        const [assignSnap, instSnap, respSnap, commSnap, studentsSnap, ovSnap] = await Promise.all([
-          getDocs(
-            query(
-              collection(db, 'ies_imparticiones'),
-              where('iesId', '==', activeIesId),
-              where('cursoAcademicoId', '==', selectedYearId),
-              where('usuarioId', '==', uid)
-            )
-          ),
-          getDocs(
-            query(
-              collection(db, 'encuesta_instancias'),
-              where('iesId', '==', activeIesId),
-              where('cursoAcademicoId', '==', selectedYearId),
-              where('profesorId', '==', uid)
-            )
-          ),
-          getDocs(
-            query(
-              collection(db, 'encuesta_respuestas'),
-              where('iesId', '==', activeIesId),
-              where('cursoAcademicoId', '==', selectedYearId),
-              where('profesorId', '==', uid)
-            )
-          ),
-          getDocs(
-            query(
-              collection(db, 'encuesta_comentarios_privados'),
-              where('iesId', '==', activeIesId),
-              where('cursoAcademicoId', '==', selectedYearId),
-              where('profesorId', '==', uid)
-            )
-          ),
-          getDocs(
-            query(
-              collection(db, 'ies_grupos_alumnos'),
-              where('iesId', '==', activeIesId),
-              where('cursoAcademicoId', '==', selectedYearId)
-            )
-          ),
-          getDocs(
-            query(
-              collection(db, 'ies_imparticion_alumnos'),
-              where('iesId', '==', activeIesId),
-              where('cursoAcademicoId', '==', selectedYearId)
-            )
+    setLoading(true);
+    try {
+      const [assignSnap, instSnap, respSnap, commSnap, staffSnap] = await Promise.all([
+        getDocs(
+          query(
+            collection(db, 'ies_imparticiones'),
+            where('iesId', '==', activeIesId),
+            where('cursoAcademicoId', '==', selectedYearId),
+            where('usuarioId', '==', uid)
           )
-        ]);
+        ),
+        getDocs(
+          query(
+            collection(db, 'encuesta_instancias'),
+            where('iesId', '==', activeIesId),
+            where('cursoAcademicoId', '==', selectedYearId),
+            where('profesorId', '==', uid)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, 'encuesta_respuestas'),
+            where('iesId', '==', activeIesId),
+            where('cursoAcademicoId', '==', selectedYearId),
+            where('profesorId', '==', uid)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, 'encuesta_comentarios_privados'),
+            where('iesId', '==', activeIesId),
+            where('cursoAcademicoId', '==', selectedYearId),
+            where('profesorId', '==', uid)
+          )
+        ),
+        getDocs(query(collection(db, 'usuarios'), where('iesIds', 'array-contains', activeIesId)))
+      ]);
 
-        const assigns = assignSnap.docs
-          .map((d) => ({ id: d.id, ...d.data() }))
-          .sort((a, b) => {
-            const gCmp = (a.grupoNombre || '').localeCompare(b.grupoNombre || '', 'es', { numeric: true });
-            if (gCmp !== 0) return gCmp;
-            return (a.asignaturaSigla || '').localeCompare(b.asignaturaSigla || '', 'es');
-          });
-        setAssignments(assigns);
-        setSelectedImpId((prev) =>
-          prev && assigns.some((a) => a.id === prev) ? prev : assigns[0]?.id || ''
-        );
+      const staffSet = new Set();
+      staffSnap.docs.forEach((d) => {
+        const em = d.data()?.email;
+        if (em) staffSet.add(em.trim().toLowerCase());
+      });
+      setStaffEmailsSet(staffSet);
 
-        const insts = instSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-        setInstances(insts);
-        setResponses(respSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
-        setPrivateComments(commSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
-
-        // Reconstruir lista ordenada de campañas a partir de las instancias
-        const campMap = {};
-        insts.forEach((i) => {
-          if (!campMap[i.campanaId]) {
-            campMap[i.campanaId] = {
-              id: i.campanaId,
-              titulo: i.campanaTitulo || 'Evaluación',
-              orden: Number(i.campanaOrden ?? 999),
-              estado: i.estado
-            };
-          } else if (i.estado === 'abierta') {
-            campMap[i.campanaId].estado = 'abierta';
-          }
+      const assigns = assignSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => {
+          const gCmp = (a.grupoNombre || '').localeCompare(b.grupoNombre || '', 'es', { numeric: true });
+          if (gCmp !== 0) return gCmp;
+          return (a.asignaturaSigla || '').localeCompare(b.asignaturaSigla || '', 'es');
         });
-        const orderedCamps = Object.values(campMap).sort((a, b) => a.orden - b.orden);
-        setCampaigns(orderedCamps);
-        setSelectedView('FINAL');
+      setAssignments(assigns);
+      setSelectedImpId((prev) =>
+        prev && assigns.some((a) => a.id === prev) ? prev : assigns[0]?.id || ''
+      );
 
-        // Calcular matriculados efectivos por impartición
-        const studentsByGroup = {};
-        studentsSnap.docs.forEach((d) => {
-          const data = d.data();
-          if (!studentsByGroup[data.grupoId]) studentsByGroup[data.grupoId] = [];
-          studentsByGroup[data.grupoId].push(data);
-        });
-        const ovMap = {};
-        ovSnap.docs.forEach((d) => {
-          ovMap[d.id] = d.data();
-        });
+      const insts = instSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      setInstances(insts);
+      setResponses(respSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      setPrivateComments(commSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
 
-        const countMap = {};
-        assigns.forEach((a) => {
-          countMap[a.id] = computeEffectiveStudents(
-            studentsByGroup[a.grupoId] || [],
-            ovMap[a.id]
-          ).length;
-        });
-        setEnrolledCountByImp(countMap);
-      } catch (err) {
-        console.error('Error cargando encuestas del profesor:', err);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    loadProfessorData();
+      // Reconstruir lista ordenada de campañas a partir de las instancias
+      const campMap = {};
+      insts.forEach((i) => {
+        if (!campMap[i.campanaId]) {
+          campMap[i.campanaId] = {
+            id: i.campanaId,
+            titulo: i.campanaTitulo || 'Evaluación',
+            orden: Number(i.campanaOrden ?? 999),
+            estado: i.estado
+          };
+        } else if (i.estado === 'abierta') {
+          campMap[i.campanaId].estado = 'abierta';
+        } else if (i.estado === 'pendiente' && campMap[i.campanaId].estado === 'cerrada') {
+          campMap[i.campanaId].estado = 'pendiente';
+        }
+      });
+      const orderedCamps = Object.values(campMap).sort((a, b) => a.orden - b.orden);
+      setCampaigns(orderedCamps);
+      setSelectedView((prev) =>
+        prev === 'FINAL' || orderedCamps.some((c) => c.id === prev) ? prev : 'FINAL'
+      );
+    } catch (err) {
+      console.error('Error cargando encuestas del profesor:', err);
+    } finally {
+      setLoading(false);
+    }
   }, [activeIesId, selectedYearId]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      loadProfessorData();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [loadProfessorData]);
 
   // Calcular métricas por impartición y campaña + FINAL + tendencias
   const moduleStatsByImp = useMemo(() => {
@@ -232,10 +222,7 @@ export default function ProfessorSurveys() {
       campaigns.forEach((camp, idx) => {
         const inst = impInsts.find((i) => i.campanaId === camp.id);
         const campResps = inst ? responses.filter((r) => r.instanciaId === inst.id) : [];
-        const totalAlu =
-          inst?.estado === 'cerrada' && inst.totalAlumnosSnapshot > 0
-            ? inst.totalAlumnosSnapshot
-            : enrolledCountByImp[assign.id] || 0;
+        const totalAlu = inst?.totalAlumnosSnapshot || 0;
         const m = computeResponsesMetrics(campResps, template, totalAlu);
 
         // Tendencia respecto a campaña anterior con datos
@@ -323,7 +310,7 @@ export default function ProfessorSurveys() {
       result[assign.id] = {
         FINAL: {
           participantes: withData.reduce((acc, m) => acc + m.participantes, 0),
-          totalAlumnos: enrolledCountByImp[assign.id] || 0,
+          totalAlumnos: withData[withData.length - 1]?.totalAlumnos || 0,
           participacion: finalPart,
           itemScores: finalItemScores,
           nota: finalNota,
@@ -338,7 +325,7 @@ export default function ProfessorSurveys() {
     });
 
     return result;
-  }, [assignments, campaigns, instances, responses, enrolledCountByImp, template, closedQuestions]);
+  }, [assignments, campaigns, instances, responses, template, closedQuestions]);
 
   const selectedAssignment = useMemo(
     () => assignments.find((a) => a.id === selectedImpId) || null,
@@ -351,6 +338,13 @@ export default function ProfessorSurveys() {
     if (!entry) return null;
     return selectedView === 'FINAL' ? entry.FINAL : entry.perCampaign[selectedView] || null;
   }, [selectedAssignment, moduleStatsByImp, selectedView]);
+
+  const selectedModuleInstances = useMemo(() => {
+    if (!selectedAssignment) return [];
+    return instances
+      .filter((i) => i.imparticionId === selectedAssignment.id)
+      .sort((a, b) => (Number(a.campanaOrden) || 0) - (Number(b.campanaOrden) || 0));
+  }, [selectedAssignment, instances]);
 
   // Comentarios abiertos privados del módulo seleccionado, ordenados alfabéticamente para NO revelar orden cronológico
   const selectedOpenCommentsByQuestion = useMemo(() => {
@@ -491,11 +485,22 @@ export default function ProfessorSurveys() {
                     background:
                       camp.estado === 'abierta'
                         ? 'rgba(16, 185, 129, 0.2)'
+                        : camp.estado === 'pendiente'
+                        ? 'rgba(245, 158, 11, 0.2)'
                         : 'rgba(148, 163, 184, 0.2)',
-                    color: camp.estado === 'abierta' ? '#34d399' : '#cbd5e1'
+                    color:
+                      camp.estado === 'abierta'
+                        ? '#34d399'
+                        : camp.estado === 'pendiente'
+                        ? '#fbbf24'
+                        : '#cbd5e1'
                   }}
                 >
-                  {camp.estado === 'abierta' ? 'Abierta' : 'Cerrada'}
+                  {camp.estado === 'abierta'
+                    ? 'Abierta'
+                    : camp.estado === 'pendiente'
+                    ? 'Pendiente'
+                    : 'Cerrada'}
                 </span>
               </button>
             ))}
@@ -563,6 +568,139 @@ export default function ProfessorSurveys() {
           {/* Detalle del módulo seleccionado */}
           {selectedAssignment && selectedMetrics && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', marginTop: '1.5rem' }}>
+              {/* Panel de control criptográfico por evaluación para este módulo */}
+              {selectedModuleInstances.length > 0 && (
+                <div className="glass-panel" style={{ padding: '1rem 1.25rem', borderRadius: '16px', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                    <span style={{ fontSize: '0.82rem', fontWeight: '700', color: 'var(--text-secondary)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                      <SlidersHorizontal size={14} /> Gestión de encuestas de {selectedAssignment.asignaturaSigla} ({selectedAssignment.grupoNombre})
+                    </span>
+                    <span style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
+                      Lista blanca efímera de hashes · Sin censo permanente
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                    {selectedModuleInstances
+                      .filter((inst) => selectedView === 'FINAL' || inst.campanaId === selectedView)
+                      .map((inst) => {
+                        const isOpenInst = inst.estado === 'abierta';
+                        const isClosedInst = inst.estado === 'cerrada';
+                        return (
+                          <div
+                            key={inst.id}
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              flexWrap: 'wrap',
+                              gap: '0.75rem',
+                              padding: '0.7rem 0.9rem',
+                              borderRadius: '10px',
+                              background: 'rgba(255,255,255,0.03)',
+                              border: '1px solid rgba(255,255,255,0.07)'
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
+                              <strong style={{ fontSize: '0.9rem' }}>{inst.campanaTitulo}</strong>
+                              <span
+                                className="badge"
+                                style={{
+                                  background: isOpenInst
+                                    ? 'rgba(16, 185, 129, 0.16)'
+                                    : isClosedInst
+                                    ? 'rgba(148, 163, 184, 0.16)'
+                                    : 'rgba(245, 158, 11, 0.16)',
+                                  color: isOpenInst ? '#34d399' : isClosedInst ? '#cbd5e1' : '#fbbf24',
+                                  borderColor: isOpenInst
+                                    ? 'rgba(16, 185, 129, 0.35)'
+                                    : isClosedInst
+                                    ? 'rgba(148, 163, 184, 0.3)'
+                                    : 'rgba(245, 158, 11, 0.35)',
+                                  gap: '4px'
+                                }}
+                              >
+                                {isOpenInst ? <Unlock size={11} /> : <Lock size={11} />}
+                                {isOpenInst ? 'Abierta' : isClosedInst ? 'Cerrada y purgada' : 'Pendiente de abrir'}
+                              </span>
+                              <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                                {inst.respuestasCount || 0}
+                                {inst.totalAlumnosSnapshot > 0 ? `/${inst.totalAlumnosSnapshot}` : ''} votos
+                              </span>
+                              {isOpenInst && inst.publicCode && (
+                                <code style={{ fontSize: '0.78rem', padding: '2px 7px', borderRadius: '6px', background: 'rgba(59,130,246,0.14)', color: '#93c5fd' }}>
+                                  {inst.publicCode}
+                                </code>
+                              )}
+                            </div>
+
+                            <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                              {!isOpenInst && !isClosedInst && (
+                                <button
+                                  type="button"
+                                  className="btn-primary"
+                                  style={{ padding: '0.38rem 0.75rem', fontSize: '0.78rem', gap: '5px' }}
+                                  onClick={() =>
+                                    setManageModal({ isOpen: true, instance: inst, initialMode: 'open' })
+                                  }
+                                >
+                                  <Unlock size={13} /> Abrir encuesta
+                                </button>
+                              )}
+                              {isOpenInst && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    style={{ padding: '0.35rem 0.7rem', fontSize: '0.78rem', gap: '5px' }}
+                                    onClick={() =>
+                                      setManageModal({ isOpen: true, instance: inst, initialMode: 'share' })
+                                    }
+                                  >
+                                    <QrCode size={13} /> QR / Enlace
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    style={{ padding: '0.35rem 0.7rem', fontSize: '0.78rem', gap: '5px' }}
+                                    onClick={() =>
+                                      setManageModal({ isOpen: true, instance: inst, initialMode: 'rehabilitate' })
+                                    }
+                                  >
+                                    <UserCheck size={13} /> Rehabilitar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    style={{ padding: '0.35rem 0.7rem', fontSize: '0.78rem', gap: '5px', color: '#fbbf24' }}
+                                    onClick={() =>
+                                      setManageModal({ isOpen: true, instance: inst, initialMode: 'close' })
+                                    }
+                                  >
+                                    <Lock size={13} /> Cerrar y purgar
+                                  </button>
+                                </>
+                              )}
+                              {(isOpenInst || isClosedInst) && (
+                                <button
+                                  type="button"
+                                  className="btn-secondary"
+                                  style={{ padding: '0.35rem 0.7rem', fontSize: '0.78rem', gap: '5px', color: '#fca5a5' }}
+                                  onClick={() =>
+                                    setManageModal({ isOpen: true, instance: inst, initialMode: 'reset' })
+                                  }
+                                >
+                                  <RotateCcw size={13} /> Rehacer
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+
               {/* KPIs del módulo */}
               <div style={styles.kpiRow}>
                 <div className="glass-panel" style={styles.kpiCard}>
@@ -792,6 +930,17 @@ export default function ProfessorSurveys() {
           )}
         </>
       )}
+
+      <PrivacyCryptoFooter />
+
+      <SurveyManageModal
+        isOpen={manageModal.isOpen}
+        onClose={() => setManageModal({ isOpen: false, instance: null, initialMode: null })}
+        instance={manageModal.instance}
+        initialMode={manageModal.initialMode}
+        staffEmailsSet={staffEmailsSet}
+        onUpdated={loadProfessorData}
+      />
     </div>
   );
 }

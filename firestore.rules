@@ -84,11 +84,6 @@ service cloud.firestore {
       return isAllowedEmail() || isStaff();
     }
 
-    function isSurveyInstanceOpen(instanciaId) {
-      let inst = get(/databases/$(database)/documents/encuesta_instancias/$(instanciaId));
-      return inst != null && inst.data != null && inst.data.get('estado', '') == 'abierta';
-    }
-
     // =========================================================
     // USUARIOS Y SOLICITUDES DE ACCESO
     // =========================================================
@@ -233,15 +228,12 @@ service cloud.firestore {
     }
 
     // =========================================================
-    // CENSO DE ALUMNADO (ACCESO MÍNIMO PARA EL ALUMNO)
+    // CENSO DE ALUMNADO (SOLO PERSONAL DOCENTE ACTIVO)
     // =========================================================
 
     match /ies_grupos_alumnos/{docId} {
-      // El alumno SOLO puede leer su propio registro (consulta filtrada por su email verificado).
-      // No puede listar ni leer datos de ningún compañero ni modificar nada.
-      allow read: if isStaff()
-        || (isAllowedEmail() && resource.data.email == authEmail());
-      allow write: if isStaff();
+      // Acceso exclusivo a personal docente/directivo activo (ninguna cuenta externa o de alumno).
+      allow read, write: if isStaff();
     }
 
     match /ies_grupos_censo/{grupoId} {
@@ -256,30 +248,17 @@ service cloud.firestore {
     }
 
     match /ies_imparticion_alumnos/{imparticionId} {
-      // Listado para alumnos restringido estrictamente a módulos donde figuren como extraEmails
-      allow list: if isStaff()
-        || (isAllowedEmail() && authEmail() in resource.data.extraEmails);
-
-      // Lectura puntual necesaria en StudentSurveys para comprobar si está excluido de un módulo de su grupo
-      allow get: if isStaff()
-        || (isAllowedEmail() && (
-          resource == null
-          || authEmail() in resource.data.get('extraEmails', [])
-          || (
-            resource.data.get('grupoId', '') != ''
-            && exists(/databases/$(database)/documents/ies_grupos_alumnos/$(resource.data.grupoId + '__' + authEmail().replace('[^a-z0-9]', '_')))
-          )
-        ));
-
-      allow write: if isStaff();
+      // Acceso exclusivo a personal docente/directivo activo (ninguna cuenta externa o de alumno).
+      allow read, write: if isStaff();
     }
 
     // =========================================================
     // ENCUESTAS DE CALIDAD DOCENTE
+    // (El flujo de alumnado se procesa exclusivamente en Cloud Functions / Admin SDK)
     // =========================================================
 
     match /encuesta_plantillas/{plantillaId} {
-      allow read: if isAllowedUser();
+      allow read: if isStaff();
       allow write: if isManager();
     }
 
@@ -289,53 +268,36 @@ service cloud.firestore {
     }
 
     match /encuesta_instancias/{instanciaId} {
-      allow read: if isAllowedUser();
-      allow create, delete: if isManager();
-
-      // El alumno solo puede incrementar respuestasCount en +1 en una instancia abierta
-      allow update: if isManager() || (
-        isAllowedEmail()
-        && resource.data.get('estado', '') == 'abierta'
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['respuestasCount', 'updatedAt'])
-        && request.resource.data.respuestasCount == resource.data.get('respuestasCount', 0) + 1
-      );
+      allow read: if isStaff();
+      allow create, update, delete: if isManager();
     }
 
+    // Colecciones exclusivas de servidor (Cloud Functions Admin SDK): denegación total desde cliente
+    match /encuesta_secretos/{instanciaId} {
+      // Sal efímera y campaignGroupId: solo Cloud Functions
+      allow read, write: if false;
+    }
+
+    match /encuesta_hashes/{hashDocId} {
+      // Lista blanca temporal de hashes HMAC-SHA256: solo Cloud Functions
+      allow read, write: if false;
+    }
+
+    // Colección legacy: denegación total desde cliente
     match /encuesta_participaciones/{participationId} {
-      allow read: if isAllowedUser();
-      allow create: if isAllowedEmail()
-        && request.resource.data.keys().hasOnly(['iesId', 'campanaId', 'instanciaId', 'emailHash', 'submittedDay'])
-        && participationId == request.resource.data.instanciaId + '__' + request.resource.data.emailHash
-        && isSurveyInstanceOpen(request.resource.data.instanciaId);
-      allow update: if false;
-      allow delete: if isManager();
+      allow read, write: if false;
     }
 
     match /encuesta_respuestas/{respuestaId} {
-      // Los alumnos NUNCA pueden leer, modificar ni borrar respuestas
+      // Lectura solo por el profesor evaluado o responsables; creación/modificación/borrado solo vía Cloud Functions
       allow read: if isStaff() && (resource.data.profesorId == request.auth.uid || isManager());
-      allow create: if isAllowedEmail()
-        && request.resource.data.keys().hasOnly([
-          'iesId', 'cursoAcademicoId', 'departamento', 'campanaId',
-          'instanciaId', 'imparticionId', 'grupoId', 'grupoNombre',
-          'asignaturaSigla', 'profesorId', 'ratings', 'submittedDay'
-        ])
-        && isSurveyInstanceOpen(request.resource.data.instanciaId);
-      allow update: if false;
-      allow delete: if isManager();
+      allow create, update, delete: if false;
     }
 
     match /encuesta_comentarios_privados/{commentId} {
-      // Comentarios abiertos privados: solo lectura por el profesor evaluado (o manager al borrar campaña)
+      // Comentarios abiertos privados: solo lectura por el profesor evaluado o responsables; escrituras solo vía Cloud Functions
       allow read: if isStaff() && (resource.data.profesorId == request.auth.uid || isManager());
-      allow create: if isAllowedEmail()
-        && request.resource.data.keys().hasOnly([
-          'iesId', 'cursoAcademicoId', 'campanaId', 'instanciaId',
-          'imparticionId', 'profesorId', 'openAnswers', 'submittedDay'
-        ])
-        && isSurveyInstanceOpen(request.resource.data.instanciaId);
-      allow update: if false;
-      allow delete: if isManager();
+      allow create, update, delete: if false;
     }
 
     // =========================================================

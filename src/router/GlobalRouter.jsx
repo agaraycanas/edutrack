@@ -29,6 +29,7 @@ export function GlobalRouter() {
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/encuestas" element={<StudentSurveys />} />
+        <Route path="/encuestas/:instanciaId" element={<StudentSurveys />} />
         
         {/* Dashboard Routes with Shared Layout */}
         <Route element={

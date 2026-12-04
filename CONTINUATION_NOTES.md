@@ -2,7 +2,45 @@
 
 ---
 
-## Sesión Activa (02/12/2026 — Taller DAW2) — Encuestas: Lista Blanca Temporal de Hashes + Rehabilitar / Rehacer
+## Sesión Activa (04/12/2026) — Implementación Completa de Encuestas con Lista Blanca Temporal de Hashes + Garantía Criptográfica
+
+### Qué se ha implementado y verificado en esta sesión
+Se ha implementado íntegramente el diseño consensuado en la sesión del 02/12/2026:
+
+1. **Cloud Functions en `europe-southwest1` (Madrid)** ([functions/index.js](file:///d:/Users/agaray/Desktop/edutrack/functions/index.js) y [functions/surveyCrypto.js](file:///d:/Users/agaray/Desktop/edutrack/functions/surveyCrypto.js)):
+   - Retirada la función temporal `testEducaMadridSmtp`, `nodemailer` y `window.testEducaSmtp` en `src/config/firebase.js`.
+   - `openSurveyInstance`: carga efímera en memoria de correos `@educa.madrid.org`, genera `salDeCampaña` (256 bits) + `campaignGroupId` (solo en `encuesta_secretos`) + código corto `XXXX-XXXX` y guarda únicamente `{ hash: HMAC-SHA256(sal, email + ":" + campaignGroupId), quemado: false }` en `encuesta_hashes`. Cero correos/nombres en BD ni logs.
+   - `rehabilitateSurveyEmail`: recalcula el hash en memoria y devuelve `quemado: false` (con opción `addIfMissing` para incorporaciones tardías).
+   - `resetSurveyInstance` («Rehacer»): elimina respuestas, comentarios, hashes y sal previos; permite reabrir al instante con nuevo listado y nueva sal o dejarla limpia en `pendiente`.
+   - `closeAndPurgeSurveyInstance` y `closeAndPurgeCampaign`: cierran encuesta/convocatoria y destruyen definitivamente `encuesta_secretos` y `encuesta_hashes`, dejando solo respuestas 100 % anónimas.
+   - `deleteCampaignSecure`: borra campaña y todos sus artefactos (incluidos secretos y hashes).
+   - Flujo público sin Firebase Auth: `getPublicSurveyInfo`, `verifySurveyAccess` y `submitAnonymousSurvey` (transacción atómica con disociación absoluta de respuestas y comentarios privados).
+   - `autoPurgeExpiredSurveys` (`onSchedule('every 24 hours')`): cierre y purga automática al vencer `expiresAt` (14 días por defecto).
+2. **Reglas de seguridad endurecidas** ([firestore.rules](file:///d:/Users/agaray/Desktop/edutrack/firestore.rules)):
+   - `encuesta_secretos` y `encuesta_hashes` denegadas totalmente desde cliente (`allow read, write: if false;`).
+   - Retirado todo acceso de alumnos a `ies_grupos_alumnos`, `ies_imparticion_alumnos`, `encuesta_instancias`, `encuesta_plantillas`, `encuesta_participaciones`, `encuesta_respuestas` y `encuesta_comentarios_privados`.
+3. **Capa de servicios desacoplada y vistas Frontend**:
+   - [src/services/surveyService.js](file:///d:/Users/agaray/Desktop/edutrack/src/services/surveyService.js): encapsula llamadas al backend (preparado para futura migración a EducaMadrid) y extracción en memoria de correos desde texto o archivos Moodle (Excel/CSV).
+   - [src/components/surveys/SurveyManageModal.jsx](file:///d:/Users/agaray/Desktop/edutrack/src/components/surveys/SurveyManageModal.jsx): modal unificado (Abrir con carga efímera, QR generado 100 % en local con `qrcode` + enlace/código + mensaje para Aula Virtual, Rehabilitar, Rehacer, Cerrar y purgar).
+   - [src/components/surveys/PrivacyCryptoModal.jsx](file:///d:/Users/agaray/Desktop/edutrack/src/components/surveys/PrivacyCryptoModal.jsx): pie de página discreto + enlace **«Más info»** con explicación clara de la certificación criptográfica (`HMAC-SHA256`), la no-permanencia de correos en BD, la disociación del voto, la purga al cierre y el cumplimiento Art. 13 RGPD / AEPD / ENS.
+   - Adaptadas [StudentSurveys.jsx](file:///d:/Users/agaray/Desktop/edutrack/src/views/student/StudentSurveys.jsx) (ruta `/encuestas` y `/encuestas/:instanciaId`, sin Firebase Auth), [ProfessorSurveys.jsx](file:///d:/Users/agaray/Desktop/edutrack/src/views/profesor/ProfessorSurveys.jsx) y [DepartmentSurveys.jsx](file:///d:/Users/agaray/Desktop/edutrack/src/views/management/DepartmentSurveys.jsx).
+4. **Pruebas y verificaciones realizadas**:
+   - `cd functions && npm test`: 7/7 tests pasando (normalización, deduplicación, código corto, HMAC-SHA256, validación de payload y ciclo de vida completo).
+   - `npx eslint` sobre todos los archivos nuevos/modificados: 0 errores, 0 warnings.
+   - `npm run build`: compilación de producción correcta (`dist/`).
+
+### Próximo paso inmediato al llegar a casa
+1. **Desplegar en Firebase (`edutrack-803e0`)** desde un equipo con sesión iniciada en Firebase CLI:
+   ```bash
+   npx firebase-tools deploy --only firestore:rules,functions,hosting
+   ```
+   *(Nota: al retirar `testEducaMadridSmtp`, Firebase CLI preguntará si eliminar la función antigua en la nube; confirmar que sí).*
+2. **Prueba E2E real en producción**: crear una convocatoria de prueba, abrir un módulo cargando `alberto.garay.canas@gmail.com` (o un correo `@educa.madrid.org`), escanear el QR / abrir `/encuestas/:id`, votar, probar bloqueo de duplicado, probar «Rehabilitar», probar «Cerrar y purgar» y comprobar en Firestore Console que `encuesta_secretos` y `encuesta_hashes` quedan completamente vacíos.
+3. **Antes de pasar a producción con alumnado real**: vaciar `TEMP_TEST_STUDENT_EMAILS` tanto en `src/config/surveysConfig.js` como en `functions/surveyCrypto.js`.
+
+---
+
+## Sesión Anterior (02/12/2026 — Taller DAW2) — Encuestas: Lista Blanca Temporal de Hashes + Rehabilitar / Rehacer
 
 ### Qué se ha discutido y consensuado en esta sesión
 Tras confirmar en la sesión anterior que el SMTP de EducaMadrid exige 2FA desde fuera de la red del IES (impidiendo enviar PINs por correo desde Cloud Functions en Google Cloud), se analizó cómo evitar tanto el reparto individual de códigos (Opción B) como los correos inventados (`prueba1@educa.madrid.org`) sin almacenar datos personales en claro en Firestore:
