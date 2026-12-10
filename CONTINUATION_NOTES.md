@@ -2,7 +2,53 @@
 
 ---
 
-## Sesión Activa (04/12/2026) — Implementación Completa de Encuestas con Lista Blanca Temporal de Hashes + Garantía Criptográfica
+## Sesión Activa (10/12/2026 — Casa) — Censo Anual Hasheado + Integración Verificada con Cloud EducaMadrid (WebDAV)
+
+### Qué se ha analizado y verificado hoy (sin tocar código de producción aún)
+1. **Revisión del estado actual antes de testear encuestas:**
+   - El motor nuevo de encuestas (04/12, commit `fda8adc`) ya funciona con lista blanca efímera `HMAC-SHA256` por instancia (`openSurveyInstance`, `rehabilitateSurveyEmail`, `resetSurveyInstance`, `closeAndPurgeSurveyInstance`, `closeAndPurgeCampaign`, `autoPurgeExpiredSurveys`), **sin leer el censo antiguo**.
+   - Detectado que la pestaña antigua **`Alumnado`** ([StudentsRoster.jsx](file:///d:/curro/web/edutrack/src/views/profesor/StudentsRoster.jsx)) sigue en el menú lateral y aún guarda `nombre`, `apellidos` y `email` **en claro** en `ies_grupos_alumnos` / `ies_imparticion_alumnos`, desconectada del motor de encuestas. Debe ser retirada/sustituida por el nuevo censo ciego.
+2. **Requisitos funcionales definidos por el usuario para el censo anual (sin nombres/correos en claro):**
+   - **Caso de uso 1 — Jefe de Departamento (por grupo, p. ej. `DAW1`, `SMR1B`):**
+     - Cargar/sustituir el listado de correos del grupo (copia-pega de hoja de cálculo, comas, saltos de línea o Excel/CSV), advirtiendo de que la nueva lista sustituye a la anterior.
+     - Añadir 1 alumno (informa si ese correo ya estaba registrado en el grupo o lo añade).
+     - Quitar 1 alumno (introduce correo, calcula hash y lo elimina por baja).
+     - En pantalla solo se ve el conteo de alumnos (nunca los correos).
+   - **Caso de uso 2 — Profesor (por impartición, p. ej. `DWES`, `DWEC`, `SOM`):**
+     - Por defecto **hereda en vivo** el listado del grupo al que pertenece.
+     - Puede añadir 1 alumno (sin duplicarlo si ya está en el grupo), quitar 1 alumno (baja/convalidación para no falsear estadísticas) o pasar su propia lista (comprueba hashes contra el grupo/impartición, evita duplicados, añade los nuevos e informa exactamente de cuántos alumnos actuales de la impartición **no** estaban en la lista pegada, permitiendo mantenerlos o sincronizar/sustituir).
+   - **Criptografía (2 sales encadenadas + `pepper`):**
+     - `sal_grupo` (anual, por grupo) → `H_grupo = HMAC-SHA256(sal_grupo + pepper, email)`. Las personalizaciones por impartición guardan `excluidos[]` y `extras[]` sobre `H_grupo` (permitiendo herencia viva y diff exacto).
+     - `sal_instancia` (efímera, única por **impartición + campaña**) → al abrir una encuesta en 1 clic, el servidor deriva `H_voto = HMAC-SHA256(sal_instancia, H_grupo)` en `encuesta_hashes`. Al cerrar la encuesta, destruye `sal_instancia` y todos los `H_voto` (0 correlación entre evaluaciones y módulos).
+3. **Prueba técnica EXITOSA contra Cloud EducaMadrid (`cloud.educa.madrid.org`, Nextcloud) vía Public WebDAV:**
+   - Probado sobre carpeta de pruebas (`EduTrackTest`, ya revocable/borrable) con **Enlace público** configurado en *Personalizar enlace* → **Permitir la subida y la edición**, **Proteger con contraseña** y **sin fecha de caducidad obligatoria**:
+     - **Inmune al 2FA** recién implantado en EducaMadrid y **sin usar ni exponer credenciales personales** (acceso estrictamente aislado a esa única carpeta).
+     - Sin contraseña / con contraseña errónea: **`401 Unauthorized`** (y en navegador exige contraseña en `/authenticate/showshare`).
+     - Con contraseña correcta (`Basic <shareToken>:<sharePassword>` contra `https://cloud.educa.madrid.org/public.php/webdav/`):
+       - `PROPFIND` → **`207 Multi-Status`** (listar archivos).
+       - `GET` → **`200 OK`** (lectura).
+       - `MKCOL` → **`201 Created`** (creación de subcarpetas, p. ej. `cursos/<cursoId>/grupos/` e `imparticiones/`).
+       - `PUT` → **`201 Created`** / **`204 No Content`** (escritura/actualización de JSON).
+       - **Control de concurrencia nativo (`ETag` + `If-Match`)**: devuelve **`412 Precondition Failed`** ante escrituras simultáneas y `204` si el ETag coincide.
+       - `DELETE` → **`204 No Content`** (borrado/purga).
+4. **Arquitectura propuesta (pendiente de visto bueno definitivo al retomar en el IES):**
+   - **Censo anual 100 % en Cloud EducaMadrid (0 persistencia anual de alumnos en Firestore):** guardar archivos JSON por grupo e impartición en una carpeta dedicada de Cloud EducaMadrid, **hasheados (`HMAC-SHA256`) y cifrados (`AES-256-GCM`)**, con el token del enlace, su contraseña fuerte (32+ chars), la `pepper` y la clave AES únicamente en **Firebase Secret Manager** (nunca en código ni en Firestore).
+   - **Firestore** conserva solo los hashes efímeros de votación mientras cada encuesta está abierta (se destruyen al cerrar o expirar).
+   - Retirar/sustituir `StudentsRoster.jsx` (y limpiar las colecciones legacy en claro `ies_grupos_alumnos` / `ies_imparticion_alumnos`), y actualizar el aviso Art. 13 RGPD en `PrivacyCryptoModal.jsx` para reflejar con exactitud que el censo anual seudonimizado reside en Cloud EducaMadrid y se purga al fin de curso.
+
+### Próximo paso inmediato al retomar en el trabajo (IES)
+1. **Confirmar visto bueno** sobre la arquitectura propuesta (Cloud EducaMadrid cifrado+hasheado + 2 sales encadenadas + casos de uso 1 y 2).
+2. **Revocar/borrar la carpeta `EduTrackTest`** en Cloud EducaMadrid y crear la carpeta definitiva (p. ej. `EduTrack_Censo`) con enlace público + contraseña fuerte generada aleatoriamente (guardar token y clave solo en **Firebase Secret Manager**).
+3. **Verificación previa en nube (primer hito técnico):** desplegar/probar desde **Cloud Functions (`europe-southwest1`, Madrid)** una lectura/escritura de prueba contra `cloud.educa.madrid.org/public.php/webdav/` para confirmar que no existe bloqueo de IP/WAF hacia Google Cloud.
+4. **Implementación por fases** una vez confirmada la conectividad desde Madrid:
+   - Adaptador `functions/cloudEducaStorage.js` (WebDAV con `ETag`/`If-Match` y cifrado `AES-256-GCM`, desacoplado pensando en futura migración al servidor del IES).
+   - Cloud Functions del censo anual (grupo: reemplazar lista / añadir 1 / quitar 1 / resumen; impartición: heredar / añadir 1 / quitar 1 / analizar y aplicar lista propia; apertura de encuesta en 1 clic leyendo del censo + purga anual).
+   - Sustitución de [StudentsRoster.jsx](file:///d:/curro/web/edutrack/src/views/profesor/StudentsRoster.jsx) por el nuevo censo ciego (sin PII en claro), adaptación de [SurveyManageModal.jsx](file:///d:/curro/web/edutrack/src/components/surveys/SurveyManageModal.jsx) y actualización de [PrivacyCryptoModal.jsx](file:///d:/curro/web/edutrack/src/components/surveys/PrivacyCryptoModal.jsx) + [firestore.rules](file:///d:/curro/web/edutrack/firestore.rules).
+   - Despliegue y pruebas E2E completas (recordar vaciar `TEMP_TEST_STUDENT_EMAILS` antes de alumnado real).
+
+---
+
+## Sesión Anterior (04/12/2026) — Implementación Completa de Encuestas con Lista Blanca Temporal de Hashes + Garantía Criptográfica
 
 ### Qué se ha implementado y verificado en esta sesión
 Se ha implementado íntegramente el diseño consensuado en la sesión del 02/12/2026:

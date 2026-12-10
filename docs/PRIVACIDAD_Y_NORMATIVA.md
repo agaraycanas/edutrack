@@ -136,3 +136,25 @@ Al confirmarse que `smtp01.educa.madrid.org` exige 2FA (FreeOTP, sin contraseña
 5. **Balance normativo:**
    - Ningún correo en claro en Firestore; ni un volcado completo de BD expone datos identificativos; un ataque interno con lista previa + sal solo revelaría si alguien votó (nunca qué votó) mientras la encuesta esté abierta.
    - Mientras la encuesta está abierta constituye **seudonimización temporal** (pasa a **100 % anónimo** al purgarse). Requiere mantener `salDeCampaña` solo en servidor, eliminar `ies_grupos_alumnos` / `ies_imparticion_alumnos` y Firebase Auth de alumnos, y mostrar aviso breve de transparencia (Art. 13 RGPD) en la vista del alumno.
+
+---
+
+## 8. Censo Anual Hasheado y Cifrado en Cloud EducaMadrid vía WebDAV (Sesión 10/12/2026 — Casa)
+
+Para permitir cargar el alumnado una sola vez por curso (Jefe de Departamento por grupo + herencia viva y ajustes por impartición para cada profesor) **sin persistir un censo anual en Firestore**, se ha evaluado y verificado técnicamente el almacenamiento en **Cloud EducaMadrid** (`cloud.educa.madrid.org`, Nextcloud oficial de la Consejería de Educación):
+
+1. **Verificación técnica confirmada (10/12/2026):**
+   - Una carpeta dedicada en Cloud EducaMadrid compartida mediante **Enlace público** con **contraseña fuerte**, **permiso de edición** y **sin fecha de caducidad obligatoria** expone WebDAV completo (`https://cloud.educa.madrid.org/public.php/webdav/`):
+     - **Inmune al 2FA** de EducaMadrid y **sin usar credenciales personales** (principio de mínimo privilegio: acceso restringido exclusivamente a esa carpeta).
+     - Bloquea con `401 Unauthorized` cualquier acceso sin clave o con clave incorrecta.
+     - Soporta `PROPFIND` (`207`), `GET` (`200`), `MKCOL` (`201`), `PUT` (`201`/`204`), `DELETE` (`204`) y control de concurrencia optimista nativo (`ETag` + `If-Match` → `412 Precondition Failed`).
+2. **Arquitectura de doble capa de privacidad (0 censo anual en Firestore):**
+   - **En Cloud EducaMadrid (infraestructura oficial CAM):** residen únicamente los archivos del censo anual por grupo/impartición, almacenados con **hashes `HMAC-SHA256(sal_grupo + pepper, email)`** (nunca correos ni nombres en claro) y **cifrados en reposo con `AES-256-GCM`**. Incluso ante una fuga hipotética del enlace público y su contraseña, no se expondría ningún dato personal legible.
+   - **En Firebase Secret Manager:** residen el token del enlace, la contraseña del enlace, la `pepper` y la clave `AES-256-GCM` (nunca en código fuente, Git ni Firestore).
+   - **En Firestore (`europe-southwest1`, Madrid):** **0 persistencia anual de alumnado**. Solo se generan los hashes efímeros de votación `H_voto = HMAC-SHA256(sal_instancia, H_grupo)` al abrir una encuesta (únicos por impartición + campaña), destruyéndose `sal_instancia` y todos los `H_voto` al cerrarla o expirar.
+3. **Requisitos obligatorios de cumplimiento CAM para esta arquitectura:**
+   - Sustituir por completo la vista legacy `StudentsRoster.jsx` y eliminar las colecciones en claro `ies_grupos_alumnos` / `ies_imparticion_alumnos`.
+   - Aplicar **purga anual automática** del censo al cierre de cada curso académico (Art. 5.1.e RGPD).
+   - Actualizar el aviso de transparencia (`PrivacyCryptoModal.jsx`, Art. 13 RGPD) diferenciando claramente la conservación anual seudonimizada en Cloud EducaMadrid frente a la purga inmediata de los hashes de participación al cerrar cada encuesta.
+   - Comprobar conectividad saliente desde Cloud Functions (`europe-southwest1`, Madrid) hacia `cloud.educa.madrid.org` antes de desplegar en producción.
+   - Mantener la capa de almacenamiento desacoplada para eliminar también el tránsito en RAM por Google Cloud cuando se migre al servidor propio del IES.
