@@ -2,7 +2,7 @@ import { initializeApp } from "firebase/app";
 import { getFirestore } from "firebase/firestore";
 import { getAuth } from "firebase/auth";
 import { getStorage } from "firebase/storage";
-import { getFunctions } from "firebase/functions";
+import { getFunctions, httpsCallable } from "firebase/functions";
 
 const firebaseConfig = {
   apiKey: "AIzaSyCh4uBQgjuvjhVorTVjjiV27pVv8LX2pNk",
@@ -19,3 +19,12 @@ export const auth = getAuth(app);
 auth.languageCode = 'es';
 export const storage = getStorage(app);
 export const functions = getFunctions(app, 'europe-southwest1');
+
+if (import.meta.env.DEV && typeof window !== 'undefined') {
+  window.testCloudEducaWebDav = async () => {
+    const fn = httpsCallable(functions, 'testCloudEducaWebDav');
+    const res = await fn();
+    console.log('Resultado testCloudEducaWebDav:', res.data);
+    return res.data;
+  };
+}

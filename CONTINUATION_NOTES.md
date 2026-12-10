@@ -2,7 +2,40 @@
 
 ---
 
-## Sesión Activa (10/12/2026 — Casa) — Censo Anual Hasheado + Integración Verificada con Cloud EducaMadrid (WebDAV)
+## Sesión Activa (10/12/2026 — Trabajo / IES) — Secretos del Censo en Secret Manager y Despliegue de Diagnóstico WebDAV
+
+### Qué se ha hecho hoy
+1. **Confirmada la arquitectura de Censo Anual Cifrado/Hasheado en Cloud EducaMadrid.**
+2. **Carpeta definitiva en Cloud EducaMadrid creada y protegida:**
+   - Borrada la carpeta temporal `EduTrackTest`.
+   - Creada nueva carpeta con enlace público `https://cloud.educa.madrid.org/s/eKid49trD5cSp27` (subida/edición habilitadas + protegida con contraseña fuerte).
+3. **Los 4 secretos ya están creados en Firebase Secret Manager (`edutrack-803e0`):**
+   - `CLOUD_EDUCA_WEBDAV_PASSWORD` (`versions/2`, introducida directamente por el usuario desde terminal).
+   - `CLOUD_EDUCA_WEBDAV_TOKEN` (`versions/1`, `eKid49trD5cSp27`).
+   - `CENSO_HMAC_PEPPER` (`versions/1`, 256 bits aleatorios).
+   - `CENSO_AES_KEY` (`versions/1`, 256 bits aleatorios para `AES-256-GCM`).
+4. **Función temporal de diagnóstico desplegada en `europe-southwest1` (Madrid):**
+   - Añadida [`testCloudEducaWebDav`](file:///home/agaray/antigravity_workspace/edutrack/functions/index.js#L905-L1039) (solo `ADMIN_ROLES`) y desplegada únicamente esa función en `edutrack-803e0` con acceso concedido a los secretos.
+   - Expuesto helper solo de desarrollo `window.testCloudEducaWebDav()` en [`src/config/firebase.js`](file:///home/agaray/antigravity_workspace/edutrack/src/config/firebase.js#L23-L30) (`import.meta.env.DEV`).
+   - *(Nota: el error de `qrcode` en pantalla era solo porque Vite arrancó antes de terminar `npm install`; ya está instalado).*
+
+### Próximo paso inmediato al retomar en casa
+1. **Ejecutar la prueba de conectividad desde Madrid (Paso 3):**
+   - Hacer `git pull`, `npm install` (si hace falta en casa) y `npm run dev`.
+   - Abrir `http://localhost:5173/` con sesión de administrador, abrir DevTools (`F12` → Console) y ejecutar:
+     ```js
+     await window.testCloudEducaWebDav()
+     ```
+   - Confirmar que los 6 pasos (`propfind`, `put`, `getAndDecrypt`, `etagConflict412`, `etagMatch`, `cleanupDelete`) devuelven `ok: true`.
+2. **Si el Paso 3 sale todo `ok: true`, comenzar la Fase 4 (implementación del censo anual):**
+   - Retirar la función temporal `testCloudEducaWebDav` y `window.testCloudEducaWebDav`.
+   - Crear adaptador desacoplado `functions/cloudEducaStorage.js` (WebDAV con `ETag`/`If-Match` y cifrado `AES-256-GCM`).
+   - Implementar las Cloud Functions del censo anual (grupo + impartición con herencia viva + apertura de encuesta en 1 clic + purga anual).
+   - Sustituir `StudentsRoster.jsx` por el nuevo censo ciego, adaptar `SurveyManageModal.jsx`, actualizar `PrivacyCryptoModal.jsx` y `firestore.rules`, desplegar todo y realizar pruebas E2E.
+
+---
+
+## Sesión Anterior (10/12/2026 — Casa) — Censo Anual Hasheado + Integración Verificada con Cloud EducaMadrid (WebDAV)
 
 ### Qué se ha analizado y verificado hoy (sin tocar código de producción aún)
 1. **Revisión del estado actual antes de testear encuestas:**

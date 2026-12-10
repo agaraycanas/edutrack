@@ -1,6 +1,8 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { setGlobalOptions } from 'firebase-functions/v2';
+import { defineSecret } from 'firebase-functions/params';
+import crypto from 'node:crypto';
 import admin from 'firebase-admin';
 import {
   DEFAULT_EXPIRATION_DAYS,
@@ -889,3 +891,150 @@ export const autoPurgeExpiredSurveys = onSchedule('every 24 hours', async () => 
     await syncCampaignStatusAfterInstanceClose(campanaId);
   }
 });
+
+// ============================================================================
+// 4. DIAGNÓSTICO TEMPORAL DE CONECTIVIDAD WEBDAV (CLOUD EDUCAMADRID)
+// ============================================================================
+
+const CLOUD_EDUCA_WEBDAV_TOKEN = defineSecret('CLOUD_EDUCA_WEBDAV_TOKEN');
+const CLOUD_EDUCA_WEBDAV_PASSWORD = defineSecret('CLOUD_EDUCA_WEBDAV_PASSWORD');
+const CENSO_AES_KEY = defineSecret('CENSO_AES_KEY');
+
+const CLOUD_EDUCA_WEBDAV_BASE = 'https://cloud.educa.madrid.org/public.php/webdav';
+
+/**
+ * Prueba temporal (solo admin) para verificar conectividad, cifrado AES-256-GCM,
+ * lectura/escritura, control de concurrencia ETag/If-Match y limpieza desde
+ * europe-southwest1 (Madrid) contra Cloud EducaMadrid.
+ */
+export const testCloudEducaWebDav = onCall(
+  {
+    secrets: [CLOUD_EDUCA_WEBDAV_TOKEN, CLOUD_EDUCA_WEBDAV_PASSWORD, CENSO_AES_KEY]
+  },
+  async (request) => {
+    const caller = await getCallerProfile(request);
+    const isAdmin = caller.activeRoles.some((r) => ADMIN_ROLES.has(r.rol));
+    if (!isAdmin) {
+      throw new HttpsError('permission-denied', 'Solo administradores pueden ejecutar este diagnóstico.');
+    }
+
+    const token = CLOUD_EDUCA_WEBDAV_TOKEN.value().trim();
+    const password = CLOUD_EDUCA_WEBDAV_PASSWORD.value().trim();
+    const aesKeyHex = CENSO_AES_KEY.value().trim();
+
+    if (!token || !password || aesKeyHex.length !== 64) {
+      throw new HttpsError('failed-precondition', 'Faltan secretos válidos en Secret Manager.');
+    }
+
+    const authHeader = `Basic ${Buffer.from(`${token}:${password}`, 'utf8').toString('base64')}`;
+    const aesKey = Buffer.from(aesKeyHex, 'hex');
+    const testFileName = `_healthcheck_${Date.now()}.enc.json`;
+    const testUrl = `${CLOUD_EDUCA_WEBDAV_BASE}/${testFileName}`;
+
+    const steps = {};
+
+    try {
+      // 1. PROPFIND raíz
+      const propRes = await fetch(`${CLOUD_EDUCA_WEBDAV_BASE}/`, {
+        method: 'PROPFIND',
+        headers: { Authorization: authHeader, Depth: '1' }
+      });
+      steps.propfind = { status: propRes.status, ok: propRes.status === 207 };
+      if (!steps.propfind.ok) {
+        return { ok: false, region: 'europe-southwest1', steps };
+      }
+
+      // 2. Cifrar payload de prueba con AES-256-GCM y subir con PUT
+      const payload = { ok: true, region: 'europe-southwest1', ts: new Date().toISOString() };
+      const iv = crypto.randomBytes(12);
+      const cipher = crypto.createCipheriv('aes-256-gcm', aesKey, iv);
+      const enc = Buffer.concat([cipher.update(JSON.stringify(payload), 'utf8'), cipher.final()]);
+      const tag = cipher.getAuthTag();
+      const envelope = JSON.stringify({
+        v: 1,
+        alg: 'aes-256-gcm',
+        iv: iv.toString('base64'),
+        tag: tag.toString('base64'),
+        ct: enc.toString('base64')
+      });
+
+      const putRes = await fetch(testUrl, {
+        method: 'PUT',
+        headers: {
+          Authorization: authHeader,
+          'Content-Type': 'application/json; charset=utf-8'
+        },
+        body: envelope
+      });
+      const etag = putRes.headers.get('etag');
+      steps.put = { status: putRes.status, ok: putRes.status === 201 || putRes.status === 204, hasEtag: Boolean(etag) };
+      if (!steps.put.ok) {
+        return { ok: false, region: 'europe-southwest1', steps };
+      }
+
+      // 3. GET + descifrado
+      const getRes = await fetch(testUrl, {
+        method: 'GET',
+        headers: { Authorization: authHeader }
+      });
+      const getEtag = getRes.headers.get('etag') || etag;
+      let decryptedMatch = false;
+      if (getRes.status === 200) {
+        const parsed = await getRes.json();
+        const decipher = crypto.createDecipheriv('aes-256-gcm', aesKey, Buffer.from(parsed.iv, 'base64'));
+        decipher.setAuthTag(Buffer.from(parsed.tag, 'base64'));
+        const dec = Buffer.concat([
+          decipher.update(Buffer.from(parsed.ct, 'base64')),
+          decipher.final()
+        ]).toString('utf8');
+        const restored = JSON.parse(dec);
+        decryptedMatch = restored.ts === payload.ts && restored.ok === true;
+      }
+      steps.getAndDecrypt = { status: getRes.status, ok: getRes.status === 200 && decryptedMatch };
+
+      // 4. Control de concurrencia: If-Match erróneo -> debe devolver 412
+      const badMatchRes = await fetch(testUrl, {
+        method: 'PUT',
+        headers: {
+          Authorization: authHeader,
+          'Content-Type': 'application/json; charset=utf-8',
+          'If-Match': '"etag-invalido-123"'
+        },
+        body: envelope
+      });
+      steps.etagConflict412 = { status: badMatchRes.status, ok: badMatchRes.status === 412 };
+
+      // 5. Control de concurrencia: If-Match válido -> debe devolver 204/201
+      const goodMatchRes = await fetch(testUrl, {
+        method: 'PUT',
+        headers: {
+          Authorization: authHeader,
+          'Content-Type': 'application/json; charset=utf-8',
+          ...(getEtag ? { 'If-Match': getEtag } : {})
+        },
+        body: envelope
+      });
+      steps.etagMatch = {
+        status: goodMatchRes.status,
+        ok: Boolean(getEtag) && (goodMatchRes.status === 204 || goodMatchRes.status === 201)
+      };
+
+      // 6. Limpieza DELETE
+      const delRes = await fetch(testUrl, {
+        method: 'DELETE',
+        headers: { Authorization: authHeader }
+      });
+      steps.cleanupDelete = { status: delRes.status, ok: delRes.status === 204 || delRes.status === 200 };
+
+      const allOk = Object.values(steps).every((s) => s.ok);
+      return { ok: allOk, region: 'europe-southwest1', steps };
+    } catch (error) {
+      return {
+        ok: false,
+        region: 'europe-southwest1',
+        steps,
+        error: error?.message || String(error)
+      };
+    }
+  }
+);
