@@ -21,7 +21,8 @@ import {
   AlertTriangle,
   ListChecks,
   CheckCircle2,
-  Info
+  Info,
+  HelpCircle
 } from 'lucide-react';
 import Modal from '../../components/common/Modal';
 import { PrivacyCryptoFooter } from '../../components/surveys/PrivacyCryptoModal';
@@ -100,6 +101,7 @@ export default function StudentsRoster() {
     singleEmail: '',
     listMode: 'merge', // para impartición: 'merge' | 'replace'
     confirmReplace: false,
+    showFormatHelp: false,
     busy: false,
     feedback: null
   });
@@ -109,6 +111,13 @@ export default function StudentsRoster() {
   const [purgeModal, setPurgeModal] = useState({
     isOpen: false,
     confirmChecked: false,
+    busy: false
+  });
+
+  // Modal confirmación restaurar herencia del grupo en una impartición
+  const [resetInheritModal, setResetInheritModal] = useState({
+    isOpen: false,
+    target: null,
     busy: false
   });
 
@@ -290,6 +299,7 @@ export default function StudentsRoster() {
       singleEmail: '',
       listMode: 'replace',
       confirmReplace: false,
+      showFormatHelp: false,
       busy: false,
       feedback: null
     });
@@ -305,6 +315,7 @@ export default function StudentsRoster() {
       singleEmail: '',
       listMode: action === 'replace_list' ? 'replace' : 'merge',
       confirmReplace: false,
+      showFormatHelp: false,
       busy: false,
       feedback: null
     });
@@ -346,21 +357,23 @@ export default function StudentsRoster() {
     }
   };
 
-  const handleResetInherit = async (assign) => {
-    if (
-      !window.confirm(
-        `¿Restaurar "${assign.asignaturaSigla} · ${assign.grupoNombre}" para que vuelva a heredar exactamente el listado del grupo?`
-      )
-    ) {
-      return;
-    }
+  const openResetInheritModal = (assign) => {
+    setResetInheritModal({ isOpen: true, target: assign, busy: false });
+  };
+
+  const handleConfirmResetInherit = async () => {
+    const assign = resetInheritModal.target;
+    if (!assign) return;
+    setResetInheritModal((prev) => ({ ...prev, busy: true }));
     setRefreshingSummary(true);
     try {
       const res = await resetImparticionRosterInherit({ imparticionId: assign.id });
+      setResetInheritModal({ isOpen: false, target: null, busy: false });
       showToast(res.message || 'Herencia del grupo restaurada.');
       await loadCloudSummary(selectedYearId, groups, assignments);
     } catch (err) {
       showToast(err.message || 'No se pudo restaurar la herencia.', 'error');
+      setResetInheritModal((prev) => ({ ...prev, busy: false }));
     } finally {
       setRefreshingSummary(false);
     }
@@ -842,7 +855,7 @@ export default function StudentsRoster() {
                         type="button"
                         className="btn-secondary"
                         style={styles.actionBtn}
-                        onClick={() => handleResetInherit(assign)}
+                        onClick={() => openResetInheritModal(assign)}
                         title="Descartar ajustes propios y volver a heredar exactamente el listado del grupo"
                       >
                         <RotateCcw size={13} />
@@ -866,19 +879,109 @@ export default function StudentsRoster() {
         title={modalTitle}
         maxWidth="660px"
         footer={
-          <div style={{ display: 'flex', justifyContent: 'flex-end', width: '100%' }}>
-            <button
-              type="button"
-              className="btn-secondary"
-              disabled={actionModal.busy}
-              onClick={() => setActionModal((prev) => ({ ...prev, isOpen: false }))}
-            >
-              Cerrar
-            </button>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: needsReplaceConfirm ? 'space-between' : 'flex-end',
+              alignItems: 'center',
+              gap: '0.85rem',
+              flexWrap: 'wrap',
+              width: '100%'
+            }}
+          >
+            {isListAction && needsReplaceConfirm && (
+              <label
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.5rem',
+                  fontSize: '0.82rem',
+                  color: parsedEmails.validEmails.length > 0 ? '#fde68a' : 'var(--text-secondary)',
+                  cursor: parsedEmails.validEmails.length > 0 ? 'pointer' : 'not-allowed',
+                  opacity: parsedEmails.validEmails.length > 0 ? 1 : 0.6,
+                  flex: '1 1 240px'
+                }}
+              >
+                <input
+                  type="checkbox"
+                  disabled={parsedEmails.validEmails.length === 0 || actionModal.busy}
+                  checked={actionModal.confirmReplace && parsedEmails.validEmails.length > 0}
+                  onChange={(e) =>
+                    setActionModal((prev) => ({ ...prev, confirmReplace: e.target.checked }))
+                  }
+                />
+                <span>
+                  {actionModal.scope === 'imparticion' ? (
+                    <>
+                      Confirmo sustituir la lista <strong>solo en {actionModal.target?.asignaturaSigla}</strong> por estos{' '}
+                      <strong>{parsedEmails.validEmails.length}</strong> alumnos
+                    </>
+                  ) : (
+                    <>
+                      Confirmo sustituir la lista base del grupo <strong>{actionModal.target?.nombre}</strong> por estos{' '}
+                      <strong>{parsedEmails.validEmails.length}</strong> alumnos
+                    </>
+                  )}
+                </span>
+              </label>
+            )}
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginLeft: 'auto' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={actionModal.busy}
+                onClick={() => setActionModal((prev) => ({ ...prev, isOpen: false }))}
+                style={{ padding: '0.6rem 1.1rem', fontSize: '0.86rem' }}
+              >
+                Cancelar
+              </button>
+
+              {isListAction ? (
+                <button
+                  type="submit"
+                  form="roster-action-form"
+                  className="btn-primary"
+                  disabled={
+                    actionModal.busy ||
+                    parsedEmails.validEmails.length === 0 ||
+                    (needsReplaceConfirm && !actionModal.confirmReplace)
+                  }
+                  style={{ padding: '0.6rem 1.15rem', fontSize: '0.86rem', gap: '6px' }}
+                >
+                  <ShieldCheck size={16} />
+                  {actionModal.busy
+                    ? 'Cifrando en Cloud EducaMadrid...'
+                    : needsReplaceConfirm
+                    ? `Sustituir lista (${parsedEmails.validEmails.length})`
+                    : `Procesar lista (${parsedEmails.validEmails.length})`}
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  form="roster-action-form"
+                  className="btn-primary"
+                  disabled={actionModal.busy || !actionModal.singleEmail.trim()}
+                  style={{
+                    padding: '0.6rem 1.15rem',
+                    fontSize: '0.86rem',
+                    gap: '6px',
+                    background: actionModal.action === 'remove_one' ? '#dc2626' : undefined
+                  }}
+                >
+                  {actionModal.action === 'add_one' ? <UserPlus size={15} /> : <UserMinus size={15} />}
+                  {actionModal.busy
+                    ? 'Procesando en Madrid...'
+                    : actionModal.action === 'add_one'
+                    ? 'Comprobar y añadir'
+                    : 'Quitar del censo'}
+                </button>
+              )}
+            </div>
           </div>
         }
       >
-        <form onSubmit={handleSubmitAction} style={{ display: 'flex', flexDirection: 'column', gap: '0.95rem' }}>
+        <form id="roster-action-form" onSubmit={handleSubmitAction} style={{ display: 'flex', flexDirection: 'column', gap: '0.95rem' }}>
           {actionModal.feedback && (
             <div
               style={{
@@ -918,8 +1021,12 @@ export default function StudentsRoster() {
                 <Info size={16} color="#93c5fd" style={{ flexShrink: 0, marginTop: '2px' }} />
                 <span>
                   {actionModal.action === 'add_one'
-                    ? 'Introduce el usuario o correo @educa.madrid.org. El servidor comprobará su hash sin duplicarlo si ya estaba registrado.'
-                    : 'Introduce el usuario o correo @educa.madrid.org del alumno que causa baja. El servidor calculará su hash en memoria y lo retirará.'}
+                    ? actionModal.scope === 'imparticion'
+                      ? `Introduce el usuario o correo @educa.madrid.org para añadirlo solo a ${actionModal.target?.asignaturaSigla} (sin modificar el grupo base ${actionModal.target?.grupoNombre} ni otros módulos).`
+                      : 'Introduce el usuario o correo @educa.madrid.org. El servidor comprobará su hash sin duplicarlo si ya estaba registrado en el grupo.'
+                    : actionModal.scope === 'imparticion'
+                    ? `Introduce el usuario o correo @educa.madrid.org del alumno que no cursa ${actionModal.target?.asignaturaSigla} (baja o convalidación). Solo se retirará de tu módulo; el grupo ${actionModal.target?.grupoNombre} y el resto de asignaturas no se ven afectados.`
+                    : 'Introduce el usuario o correo @educa.madrid.org del alumno que causa baja en el grupo. El servidor calculará su hash en memoria y lo retirará.'}
                 </span>
               </div>
 
@@ -937,24 +1044,6 @@ export default function StudentsRoster() {
                   autoFocus
                 />
               </div>
-
-              <button
-                type="submit"
-                className="btn-primary"
-                disabled={actionModal.busy || !actionModal.singleEmail.trim()}
-                style={{
-                  alignSelf: 'flex-end',
-                  gap: '6px',
-                  background: actionModal.action === 'remove_one' ? '#dc2626' : undefined
-                }}
-              >
-                {actionModal.action === 'add_one' ? <UserPlus size={15} /> : <UserMinus size={15} />}
-                {actionModal.busy
-                  ? 'Procesando en Madrid...'
-                  : actionModal.action === 'add_one'
-                  ? 'Comprobar y añadir'
-                  : 'Quitar del censo'}
-              </button>
             </>
           )}
 
@@ -990,9 +1079,9 @@ export default function StudentsRoster() {
                         ...(actionModal.listMode === 'replace' ? styles.modeBtnWarnActive : {})
                       }}
                     >
-                      <strong>Sustituir lista completa</strong>
+                      <strong>Sustituir lista de mi módulo</strong>
                       <span>
-                        Deja únicamente los correos de esta lista en el módulo (excluye los del grupo que falten).
+                        Deja únicamente esta lista en {actionModal.target?.asignaturaSigla}. <strong>No modifica el grupo {actionModal.target?.grupoNombre}</strong> ni afecta a otros profesores.
                       </span>
                     </button>
                   </div>
@@ -1003,13 +1092,54 @@ export default function StudentsRoster() {
                 <div style={styles.warnBanner}>
                   <AlertTriangle size={18} color="#fbbf24" style={{ flexShrink: 0, marginTop: '2px' }} />
                   <div style={{ fontSize: '0.82rem', lineHeight: '1.45', color: '#fde68a' }}>
-                    <strong>Atención:</strong> esta operación <strong>sustituirá la lista actual</strong> por la que pegues ahora. Los correos se convierten en hashes en memoria y nunca se guardan en claro.
+                    {actionModal.scope === 'imparticion' ? (
+                      <>
+                        <strong>Ámbito exclusivo de tu módulo ({actionModal.target?.asignaturaSigla}):</strong>{' '}
+                        esta acción ajustará quiénes cursan tu asignatura, pero{' '}
+                        <strong>NO modifica ni destruye el listado del grupo {actionModal.target?.grupoNombre}</strong>{' '}
+                        creado por Jefatura ni afecta a las demás asignaturas. Siempre podrás volver al listado del grupo con el botón <em>«Heredar grupo»</em>.
+                      </>
+                    ) : (
+                      <>
+                        <strong>Atención (listado base del grupo {actionModal.target?.nombre}):</strong>{' '}
+                        esta operación <strong>sustituirá la lista base del grupo</strong> por la que pegues ahora (los módulos del grupo heredan de ella salvo sus ajustes propios). Los correos se convierten en hashes en memoria y nunca se guardan en claro.
+                      </>
+                    )}
                   </div>
                 </div>
               )}
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                <label style={styles.label}>Correos del alumnado (@educa.madrid.org)</label>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+                  <label style={{ ...styles.label, marginBottom: 0 }}>
+                    Correos del alumnado (@educa.madrid.org)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActionModal((prev) => ({ ...prev, showFormatHelp: !prev.showFormatHelp }))
+                    }
+                    title="Formas admitidas: CSV/Excel de Moodle, correos completos (@educa.madrid.org) o solo usuarios sin @ (uno por línea o separados por comas o punto y coma). Haz clic para ver ejemplos."
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      padding: '2px 7px',
+                      borderRadius: '999px',
+                      border: '1px solid rgba(147, 197, 253, 0.35)',
+                      background: actionModal.showFormatHelp
+                        ? 'rgba(59, 130, 246, 0.22)'
+                        : 'rgba(59, 130, 246, 0.1)',
+                      color: '#93c5fd',
+                      fontSize: '0.73rem',
+                      fontWeight: '600',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    <HelpCircle size={13} />
+                    Formatos admitidos
+                  </button>
+                </div>
                 <div>
                   <input
                     ref={fileInputRef}
@@ -1029,13 +1159,46 @@ export default function StudentsRoster() {
                 </div>
               </div>
 
+              {actionModal.showFormatHelp && (
+                <div
+                  style={{
+                    padding: '0.7rem 0.9rem',
+                    borderRadius: '10px',
+                    background: 'rgba(59, 130, 246, 0.09)',
+                    border: '1px solid rgba(59, 130, 246, 0.28)',
+                    fontSize: '0.78rem',
+                    lineHeight: '1.45',
+                    color: '#dbeafe'
+                  }}
+                >
+                  <strong style={{ color: '#93c5fd', display: 'block', marginBottom: '0.25rem' }}>
+                    Formatos que reconoce automáticamente:
+                  </strong>
+                  <ul style={{ margin: 0, paddingLeft: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
+                    <li>
+                      <strong>Exportación de Moodle / Excel / CSV:</strong> archivo <code>.csv</code>, <code>.xlsx</code>, <code>.ods</code> o texto copiado tal cual con nombres, comillas y comas finales (extrae solo los correos y omite automáticamente a los profesores del centro).
+                    </li>
+                    <li>
+                      <strong>Correos completos:</strong> <code>alumno1@educa.madrid.org</code> (uno por línea o separados por comas, <code>;</code> o espacios).
+                    </li>
+                    <li>
+                      <strong>Solo usuarios (sin dominio):</strong> <code>t1, t2, t3</code> o uno por línea (añade <code>@educa.madrid.org</code> automáticamente; no mezclar con correos con <code>@</code> en el mismo pegado).
+                    </li>
+                  </ul>
+                </div>
+              )}
+
               <textarea
                 className="input-field"
                 rows={7}
-                placeholder="Pega aquí correos o columnas copiadas de una hoja de cálculo (uno por línea, separados por comas o texto de Moodle)..."
+                placeholder="Pega correos o usuarios (ej.: t1, t2, t3 · uno por línea · o texto/CSV copiado de Moodle o Excel)..."
                 value={actionModal.rawEmailsText}
                 onChange={(e) =>
-                  setActionModal((prev) => ({ ...prev, rawEmailsText: e.target.value }))
+                  setActionModal((prev) => ({
+                    ...prev,
+                    rawEmailsText: e.target.value,
+                    confirmReplace: false
+                  }))
                 }
                 style={{ fontFamily: 'monospace', fontSize: '0.82rem', resize: 'vertical' }}
               />
@@ -1048,40 +1211,55 @@ export default function StudentsRoster() {
                   <span style={{ color: '#fbbf24' }}>{` · No válidos: ${parsedEmails.invalidCount}`}</span>
                 )}
               </div>
-
-              {needsReplaceConfirm && (
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.83rem', color: '#fde68a', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={actionModal.confirmReplace}
-                    onChange={(e) =>
-                      setActionModal((prev) => ({ ...prev, confirmReplace: e.target.checked }))
-                    }
-                  />
-                  Confirmo que deseo sustituir la lista anterior por estos {parsedEmails.validEmails.length} alumnos
-                </label>
-              )}
-
-              <button
-                type="submit"
-                className="btn-primary"
-                disabled={
-                  actionModal.busy ||
-                  parsedEmails.validEmails.length === 0 ||
-                  (needsReplaceConfirm && !actionModal.confirmReplace)
-                }
-                style={{ alignSelf: 'flex-end', gap: '6px' }}
-              >
-                <ShieldCheck size={16} />
-                {actionModal.busy
-                  ? 'Cifrando en Cloud EducaMadrid...'
-                  : needsReplaceConfirm
-                  ? `Sustituir lista (${parsedEmails.validEmails.length} alumnos)`
-                  : `Procesar lista (${parsedEmails.validEmails.length} alumnos)`}
-              </button>
             </>
           )}
         </form>
+      </Modal>
+
+      {/* ================= MODAL RESTAURAR HERENCIA DE GRUPO ================= */}
+      <Modal
+        isOpen={resetInheritModal.isOpen}
+        onClose={() =>
+          !resetInheritModal.busy &&
+          setResetInheritModal({ isOpen: false, target: null, busy: false })
+        }
+        title={`Heredar listado del grupo · ${resetInheritModal.target?.asignaturaSigla || ''} (${resetInheritModal.target?.grupoNombre || ''})`}
+        maxWidth="520px"
+        footer={
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem', width: '100%' }}>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={resetInheritModal.busy}
+              onClick={() => setResetInheritModal({ isOpen: false, target: null, busy: false })}
+              style={{ padding: '0.6rem 1.1rem', fontSize: '0.86rem' }}
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={resetInheritModal.busy}
+              onClick={handleConfirmResetInherit}
+              style={{ padding: '0.6rem 1.15rem', fontSize: '0.86rem', gap: '6px' }}
+            >
+              <RotateCcw size={15} />
+              {resetInheritModal.busy ? 'Restaurando...' : 'Restaurar herencia del grupo'}
+            </button>
+          </div>
+        }
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+          <div style={styles.infoNote}>
+            <Info size={18} color="#93c5fd" style={{ flexShrink: 0, marginTop: '2px' }} />
+            <div style={{ fontSize: '0.84rem', lineHeight: '1.5', color: '#dbeafe' }}>
+              Se descartarán las altas y bajas propias de{' '}
+              <strong>{resetInheritModal.target?.asignaturaSigla}</strong> y el módulo volverá a{' '}
+              <strong>heredar exactamente el listado oficial del grupo {resetInheritModal.target?.grupoNombre}</strong>{' '}
+              ({imparticionesSummary[resetInheritModal.target?.id]?.groupCount ?? 0} alumnos). El listado del grupo y los demás módulos no se ven afectados.
+            </div>
+          </div>
+        </div>
       </Modal>
 
       {/* ================= MODAL PURGA ANUAL ================= */}

@@ -11,7 +11,8 @@ import {
   Lock,
   AlertTriangle,
   ExternalLink,
-  Unlock
+  Unlock,
+  HelpCircle
 } from 'lucide-react';
 import Modal from '../common/Modal';
 import {
@@ -58,6 +59,7 @@ export default function SurveyManageModal({
   const [addIfMissing, setAddIfMissing] = useState(false);
   const [resetWithNewEmails, setResetWithNewEmails] = useState(true);
   const [confirmResetChecked, setConfirmResetChecked] = useState(false);
+  const [showFormatHelp, setShowFormatHelp] = useState(false);
 
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
@@ -183,11 +185,22 @@ export default function SurveyManageModal({
 
   const copyText = async (key, text) => {
     try {
-      await navigator.clipboard.writeText(text);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
       setCopiedKey(key);
       setTimeout(() => setCopiedKey((prev) => (prev === key ? '' : prev)), 2200);
     } catch {
-      window.prompt('Copia el contenido:', text);
+      setFeedback({ type: 'error', text: 'No se pudo copiar automáticamente al portapapeles.' });
     }
   };
 
@@ -551,7 +564,30 @@ export default function SurveyManageModal({
             {openSource === 'manual' && (
               <>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-                  <label style={styles.label}>Listado de correos del módulo (@educa.madrid.org)</label>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+                    <label style={styles.label}>Listado de correos del módulo (@educa.madrid.org)</label>
+                    <button
+                      type="button"
+                      onClick={() => setShowFormatHelp((prev) => !prev)}
+                      title="Admite CSV/Excel de Moodle, correos completos o solo usuarios sin @ (ej.: t1, t2, t3 o uno por línea). Haz clic para ver detalles."
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                        padding: '2px 7px',
+                        borderRadius: '999px',
+                        border: '1px solid rgba(147, 197, 253, 0.35)',
+                        background: showFormatHelp ? 'rgba(59, 130, 246, 0.22)' : 'rgba(59, 130, 246, 0.1)',
+                        color: '#93c5fd',
+                        fontSize: '0.73rem',
+                        fontWeight: '600',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      <HelpCircle size={13} />
+                      Formatos admitidos
+                    </button>
+                  </div>
                   <div>
                     <input
                       ref={fileInputRef}
@@ -571,10 +607,39 @@ export default function SurveyManageModal({
                   </div>
                 </div>
 
+                {showFormatHelp && (
+                  <div
+                    style={{
+                      padding: '0.7rem 0.9rem',
+                      borderRadius: '10px',
+                      background: 'rgba(59, 130, 246, 0.09)',
+                      border: '1px solid rgba(59, 130, 246, 0.28)',
+                      fontSize: '0.78rem',
+                      lineHeight: '1.45',
+                      color: '#dbeafe'
+                    }}
+                  >
+                    <strong style={{ color: '#93c5fd', display: 'block', marginBottom: '0.25rem' }}>
+                      Formatos que reconoce automáticamente:
+                    </strong>
+                    <ul style={{ margin: 0, paddingLeft: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
+                      <li>
+                        <strong>Exportación de Moodle / Excel / CSV:</strong> archivo <code>.csv</code>, <code>.xlsx</code>, <code>.ods</code> o texto copiado con nombres y comas (extrae solo los correos y omite profesores).
+                      </li>
+                      <li>
+                        <strong>Correos completos:</strong> <code>alumno1@educa.madrid.org</code> (uno por línea o separados por comas o <code>;</code>).
+                      </li>
+                      <li>
+                        <strong>Solo usuarios (sin dominio):</strong> <code>t1, t2, t3</code> o uno por línea (añade <code>@educa.madrid.org</code> automáticamente).
+                      </li>
+                    </ul>
+                  </div>
+                )}
+
                 <textarea
                   className="input-field"
                   rows={6}
-                  placeholder="Pega aquí los correos del grupo (uno por línea, separados por comas o directamente copiados desde Moodle)..."
+                  placeholder="Pega correos o usuarios (ej.: t1, t2, t3 · uno por línea · o texto/CSV copiado de Moodle)..."
                   value={rawEmailsText}
                   onChange={(e) => setRawEmailsText(e.target.value)}
                   style={{ fontFamily: 'monospace', fontSize: '0.82rem', resize: 'vertical' }}

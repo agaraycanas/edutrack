@@ -379,11 +379,22 @@ export default function ProfessorSurveys() {
   const handleCopyStudentLink = async () => {
     const url = `${window.location.origin}/encuestas`;
     try {
-      await navigator.clipboard.writeText(url);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2500);
     } catch {
-      window.prompt('Copia este enlace para compartir con tus alumnos:', url);
+      // Fallback silencioso sin diálogos nativos
     }
   };
 

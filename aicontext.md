@@ -10,6 +10,7 @@ Este fichero sirve como memoria central para que Antigravity (o cualquier IA) pu
     - Ciñete **exclusivamente** a lo que se pide en la interacción actual.
     - **Prohibido** repetir o resumir tareas/estados de sesiones o turnos anteriores ya cerrados.
     - Si tienes dudas o quieres sugerir algo, **pregunta** siempre antes.
+4. **Cero diálogos nativos (`alert`, `confirm`, `prompt`)**: Prohibido usar diálogos nativos del navegador en todo el proyecto; utilizar siempre modales personalizados (`Modal`) y notificaciones propias de la UI.
 
 ---
 

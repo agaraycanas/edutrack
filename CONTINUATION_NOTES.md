@@ -2,7 +2,35 @@
 
 ---
 
-## Sesión Activa (11/12/2026 — Casa) — Fase 4 Completada y Desplegada: Censo Anual Cifrado en Cloud EducaMadrid + Encuestas 1-Clic
+## Sesión Activa (11/12/2026 — Trabajo / IES) — Pruebas E2E del Censo Anual (Jefatura + Profesor) y Pulido UX de Modales
+
+### Qué se ha probado y ajustado hoy
+1. **Casos de Uso 1 y 2 del Censo Anual verificados en vivo contra Cloud EducaMadrid:**
+   - **Jefe de Departamento (`DAW1`):** carga de lista de pruebas (`t1`, `t2`, `t3` → `t1@educa.madrid.org`, `t2@educa.madrid.org`, `t3@educa.madrid.org`), verificada en Cloud EducaMadrid.
+   - **Profesor (`PROG · DAW1`):** comprobada la herencia viva de los 3 alumnos del grupo, alta individual (`+t4`), baja/exclusión en módulo (`-t1`) y restauración con `Heredar grupo`.
+2. **Mejoras de UX y reglas aplicadas durante la prueba:**
+   - **Ayuda de formatos admitidos** (`? Formatos admitidos` con tooltip y desplegable de ejemplos: CSV/Excel de Moodle con nombres y comas finales, correos completos y usuarios cortos como `t1, t2, t3`) en `StudentsRoster.jsx` y `SurveyManageModal.jsx`.
+   - **Pie de modal unificado y estado `:disabled` real** en `src/styles/index.css` y `StudentsRoster.jsx`: checkbox de confirmación alineado a la izquierda y botones `Cancelar` + `Sustituir lista` a la derecha, claramente deshabilitados hasta marcar confirmación.
+   - **Mensajes explícitos de ámbito no destructivo para el profesor**: aclarado en `Sustituir lista de mi módulo`, `Añadir 1` y `Quitar 1` que los ajustes de impartición solo afectan a esa asignatura y nunca modifican ni destruyen el listado del grupo creado por Jefatura.
+   - **Eliminados el 100 % de diálogos nativos (`alert` / `confirm` / `prompt`)**: sustituido el `window.confirm` de *Heredar grupo* por un `Modal` a medida, retirados los 3 `window.prompt` residuales de copia al portapapeles y añadida la regla permanente en `GEMINI.md` y `aicontext.md`.
+3. **Desplegado en producción (`https://edutrack-803e0.web.app`).**
+
+### Próximo paso inmediato al retomar en casa
+1. **Continuar las pruebas E2E desde el Caso de Uso de Alumnado / Encuestas** (el censo de `DAW1` y `PROG · DAW1` ya está preparado en Cloud EducaMadrid):
+   - Publicar campaña (si no está creada aún) y **abrir la encuesta de `PROG · DAW1` en 1 clic** desde el censo anual (`Cloud EducaMadrid`).
+   - Abrir ventana de incógnito con el **enlace directo** (`/encuestas/<instanciaId>`) o con `/encuestas` + **código corto de 6 caracteres**:
+     - Probar acceso con `t1` (debe **denegar** acceso por haber sido excluido en `PROG`, aunque siga en `DAW1`).
+     - Probar votación completa con `t2` y con `t4` (debe permitir votar a ambos).
+     - Probar segundo intento con `t2` (debe **bloquear voto duplicado**).
+   - Probar desde profesor/jefatura en el modal de la encuesta:
+     - **Rehabilitar alumno** (`t2` o incorporar un `t5` tardío con el check de añadir a lista blanca).
+     - **Rehacer encuesta** (comprobar borrado de respuestas previas y regeneración de sal/código).
+     - **Cerrar y purgar** (comprobar que las respuestas anónimas y comentarios privados se conservan y que `encuesta_secretos` y `encuesta_hashes` quedan vacíos en Firestore).
+2. **Antes de pasar a producción real con alumnado:** vaciar `TEMP_TEST_STUDENT_EMAILS` en `src/config/surveysConfig.js` y `functions/surveyCrypto.js` (y limpiar datos de prueba / colecciones legacy en Firestore Console si quedara algún documento antiguo).
+
+---
+
+## Sesión Anterior (11/12/2026 — Casa) — Fase 4 Completada y Desplegada: Censo Anual Cifrado en Cloud EducaMadrid + Encuestas 1-Clic
 
 ### Qué se ha hecho y desplegado hoy
 1. **Verificación 6/6 en producción (Madrid → Cloud EducaMadrid):**

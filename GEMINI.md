@@ -14,6 +14,7 @@ Este archivo se carga automáticamente al abrir el repositorio **EduTrack** en A
    - No repitas ni resumas tareas ya cerradas de sesiones anteriores salvo que el usuario lo pida.
    - Si hay dudas o sugerencias fuera de alcance, pregunta antes.
 4. **Idioma**: Responde en español.
+5. **Prohibido usar diálogos nativos del navegador (`alert`, `confirm`, `prompt`)**: Nunca utilizar `window.alert`, `window.confirm` ni `window.prompt` en ninguna vista o componente del proyecto. Usar siempre modales a medida (`Modal`) y notificaciones (`toast` / banners en la interfaz).
 
 ## Requisitos Permanentes de Seguridad, Privacidad y Arquitectura
 
