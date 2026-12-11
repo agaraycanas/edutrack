@@ -99,9 +99,9 @@ export function PrivacyCryptoModal({ isOpen, onClose }) {
             <KeyRound size={18} color="#60a5fa" style={{ flexShrink: 0, marginTop: '2px' }} />
             <div>
               <strong style={{ color: '#fff', display: 'block' }}>
-                1. Lista blanca temporal mediante HMAC-SHA256 con sal efímera
+                1. Doble sal encadenada (HMAC-SHA256) y censo cifrado en Cloud EducaMadrid
               </strong>
-              Al abrir una encuesta, el servidor genera una clave criptográfica aleatoria de 256 bits (<code>salDeCampaña</code>) y un identificador único de campaña, almacenados exclusivamente en servidor e inaccesibles desde cualquier navegador. Cada correo autorizado se transforma en memoria en un resumen irreversible <code>HMAC-SHA256(sal, correo + idCampaña)</code> y se descarta al instante.
+              El censo anual de pertenencia a grupo/módulo nunca almacena correos ni nombres: solo guarda resúmenes irreversibles <code>HMAC-SHA256(salGrupo, correo)</code> cifrados con <code>AES-256-GCM</code> dentro de <strong>Cloud EducaMadrid</strong> (infraestructura de la Comunidad de Madrid) y se purga al finalizar el curso académico. Al abrir cada encuesta, el servidor encadena una segunda clave efímera aleatoria de 256 bits (<code>salInstancia</code>) exclusiva de ese módulo y evaluación.
             </div>
           </div>
 
@@ -119,9 +119,9 @@ export function PrivacyCryptoModal({ isOpen, onClose }) {
             <Trash2 size={18} color="#fbbf24" style={{ flexShrink: 0, marginTop: '2px' }} />
             <div>
               <strong style={{ color: '#fff', display: 'block' }}>
-                3. Destrucción total y automática al cerrar
+                3. Destrucción al cerrar la encuesta y purga anual del censo
               </strong>
-              En cuanto el profesor o el departamento cierra la encuesta (o automáticamente al expirar el plazo máximo), el servidor <strong>elimina definitivamente la clave secreta efímera y todos los hashes de verificación</strong>. A partir de ese instante, es matemáticamente imposible incluso saber quién participó, quedando solo estadísticas agregadas 100 % anónimas.
+              En cuanto se cierra la encuesta (o al expirar el plazo automático), el servidor <strong>elimina definitivamente la sal de campaña y todos los hashes de participación</strong>, haciendo imposible saber quién votó. El censo anual seudonimizado en Cloud EducaMadrid se elimina por completo al cierre del curso académico (Art. 5.1.e RGPD).
             </div>
           </div>
 

@@ -228,28 +228,19 @@ service cloud.firestore {
     }
 
     // =========================================================
-    // CENSO DE ALUMNADO (SOLO PERSONAL DOCENTE ACTIVO)
+    // CENSO DE ALUMNADO LEGACY (DESHABILITADO — MIGRADO A CLOUD EDUCAMADRID CIFRADO)
     // =========================================================
 
     match /ies_grupos_alumnos/{docId} {
-      // Acceso exclusivo a personal docente/directivo activo (ninguna cuenta externa o de alumno).
-      allow read, write: if isStaff();
+      allow read, write: if false;
     }
 
     match /ies_grupos_censo/{grupoId} {
-      allow read: if isStaff();
-      // Solo responsables pueden desbloquear un grupo ya bloqueado
-      allow create, update: if isStaff() && (
-        resource == null
-        || resource.data.get('locked', false) == false
-        || isManager()
-      );
-      allow delete: if isManager();
+      allow read, write: if false;
     }
 
     match /ies_imparticion_alumnos/{imparticionId} {
-      // Acceso exclusivo a personal docente/directivo activo (ninguna cuenta externa o de alumno).
-      allow read, write: if isStaff();
+      allow read, write: if false;
     }
 
     // =========================================================

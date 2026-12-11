@@ -2,7 +2,6 @@ import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { setGlobalOptions } from 'firebase-functions/v2';
 import { defineSecret } from 'firebase-functions/params';
-import crypto from 'node:crypto';
 import admin from 'firebase-admin';
 import {
   DEFAULT_EXPIRATION_DAYS,
@@ -10,9 +9,20 @@ import {
   normalizeEmailBatch,
   normalizePublicCode,
   generateCampaignSecret,
+  generateGroupSalt,
   computeSurveyEmailHash,
+  computeGroupStudentHash,
+  computeChainedVoteHash,
+  computeEffectiveRosterHashes,
+  diffRosterHashes,
   validateSurveyPayload
 } from './surveyCrypto.js';
+import {
+  createCloudEducaStorage,
+  buildGroupRosterPath,
+  buildImparticionRosterPath,
+  buildAcademicYearDirPath
+} from './cloudEducaStorage.js';
 
 if (!admin.apps.length) {
   admin.initializeApp();
@@ -26,6 +36,52 @@ setGlobalOptions({
   region: 'europe-southwest1',
   maxInstances: 10
 });
+
+// Secretos del censo anual cifrado/hasheado en Cloud EducaMadrid (Secret Manager)
+const CLOUD_EDUCA_WEBDAV_TOKEN = defineSecret('CLOUD_EDUCA_WEBDAV_TOKEN');
+const CLOUD_EDUCA_WEBDAV_PASSWORD = defineSecret('CLOUD_EDUCA_WEBDAV_PASSWORD');
+const CENSO_HMAC_PEPPER = defineSecret('CENSO_HMAC_PEPPER');
+const CENSO_AES_KEY = defineSecret('CENSO_AES_KEY');
+
+const ROSTER_SECRETS = [
+  CLOUD_EDUCA_WEBDAV_TOKEN,
+  CLOUD_EDUCA_WEBDAV_PASSWORD,
+  CENSO_HMAC_PEPPER,
+  CENSO_AES_KEY
+];
+const PEPPER_SECRETS = [CENSO_HMAC_PEPPER];
+
+function getCloudRosterStorage() {
+  return createCloudEducaStorage({
+    token: CLOUD_EDUCA_WEBDAV_TOKEN.value(),
+    password: CLOUD_EDUCA_WEBDAV_PASSWORD.value(),
+    aesKeyHex: CENSO_AES_KEY.value()
+  });
+}
+
+function getHmacPepper() {
+  const p = CENSO_HMAC_PEPPER.value().trim();
+  if (!p) {
+    throw new HttpsError('failed-precondition', 'Falta el secreto CENSO_HMAC_PEPPER en servidor.');
+  }
+  return p;
+}
+
+function getCallerDisplayName(caller) {
+  const full = `${caller?.data?.nombre || ''} ${caller?.data?.apellidos || ''}`.trim();
+  return full || caller?.data?.email || 'Docente';
+}
+
+function computeInstanceEmailHash(secretData, cleanEmail) {
+  if (secretData?.hashMode === 'chained_v2') {
+    if (!secretData.groupSalt) {
+      throw new HttpsError('failed-precondition', 'Falta la sal de grupo en el secreto de la encuesta.');
+    }
+    const groupHash = computeGroupStudentHash(secretData.groupSalt, getHmacPepper(), cleanEmail);
+    return computeChainedVoteHash(secretData.salt, secretData.campaignGroupId, groupHash);
+  }
+  return computeSurveyEmailHash(secretData.salt, secretData.campaignGroupId, cleanEmail);
+}
 
 const MANAGER_ROLES = new Set(['jefe_departamento', 'jefe_estudios', 'superadmin']);
 const ADMIN_ROLES = new Set(['jefe_estudios', 'superadmin']);
@@ -217,39 +273,67 @@ async function syncCampaignStatusAfterInstanceClose(campanaId) {
   }
 }
 
-async function writeWhitelistHashes({ instanciaId, campanaId, iesId, validEmails, expirationDays }) {
+async function writeWhitelistHashes({
+  instanciaId,
+  campanaId,
+  iesId,
+  validEmails = null,
+  groupHashes = null,
+  groupSalt = null,
+  expirationDays
+}) {
   // Asegurar limpieza previa de secretos/hashes residuales
   await purgeInstanceCryptoArtifacts(instanciaId);
 
   const { salt, campaignGroupId, publicCode } = generateCampaignSecret();
   const days = Math.min(30, Math.max(1, Number(expirationDays) || DEFAULT_EXPIRATION_DAYS));
   const expiresAt = Timestamp.fromDate(new Date(Date.now() + days * 24 * 60 * 60 * 1000));
+  const isChained = Array.isArray(groupHashes) && Boolean(groupSalt);
 
   // 1. Guardar secreto efímero SOLO en colección inaccesible desde cliente
-  await db.collection('encuesta_secretos').doc(instanciaId).set({
+  const secretDoc = {
     instanciaId,
     campanaId: campanaId || '',
     iesId: iesId || '',
     salt,
     campaignGroupId,
+    hashMode: isChained ? 'chained_v2' : 'direct_v1',
     createdAt: FieldValue.serverTimestamp(),
     expiresAt
-  });
+  };
+  if (isChained) {
+    secretDoc.groupSalt = groupSalt;
+  }
+  await db.collection('encuesta_secretos').doc(instanciaId).set(secretDoc);
 
   // 2. Calcular hashes HMAC-SHA256 en memoria y escribir SOLO { hash, quemado: false }
-  const hashDocs = validEmails.map((email) => {
-    const hash = computeSurveyEmailHash(salt, campaignGroupId, email);
-    return {
-      ref: db.collection('encuesta_hashes').doc(`${instanciaId}__${hash}`),
-      data: {
-        instanciaId,
-        campanaId: campanaId || '',
-        iesId: iesId || '',
-        hash,
-        quemado: false
-      }
-    };
-  });
+  const hashDocs = isChained
+    ? groupHashes.map((gHash) => {
+        const hash = computeChainedVoteHash(salt, campaignGroupId, gHash);
+        return {
+          ref: db.collection('encuesta_hashes').doc(`${instanciaId}__${hash}`),
+          data: {
+            instanciaId,
+            campanaId: campanaId || '',
+            iesId: iesId || '',
+            hash,
+            quemado: false
+          }
+        };
+      })
+    : validEmails.map((email) => {
+        const hash = computeSurveyEmailHash(salt, campaignGroupId, email);
+        return {
+          ref: db.collection('encuesta_hashes').doc(`${instanciaId}__${hash}`),
+          data: {
+            instanciaId,
+            campanaId: campanaId || '',
+            iesId: iesId || '',
+            hash,
+            quemado: false
+          }
+        };
+      });
 
   for (let i = 0; i < hashDocs.length; i += 400) {
     const batch = db.batch();
@@ -260,16 +344,60 @@ async function writeWhitelistHashes({ instanciaId, campanaId, iesId, validEmails
   return { publicCode, expiresAt, count: hashDocs.length };
 }
 
+async function loadEffectiveRosterForInstance(inst) {
+  if (!inst?.cursoAcademicoId || !inst?.grupoId || !inst?.imparticionId) {
+    throw new HttpsError(
+      'failed-precondition',
+      'La instancia no tiene vinculados curso académico, grupo o impartición.'
+    );
+  }
+  const storage = getCloudRosterStorage();
+  const groupPath = buildGroupRosterPath(inst.cursoAcademicoId, inst.grupoId);
+  const impPath = buildImparticionRosterPath(inst.cursoAcademicoId, inst.imparticionId);
+
+  const [groupRes, impRes] = await Promise.all([
+    storage.readEncryptedJson(groupPath),
+    storage.readEncryptedJson(impPath)
+  ]);
+
+  const groupData = groupRes.exists ? groupRes.data : null;
+  const impData = impRes.exists ? impRes.data : null;
+
+  if (!groupData?.groupSalt) {
+    throw new HttpsError(
+      'failed-precondition',
+      'Este grupo aún no tiene censo anual cargado en Cloud EducaMadrid. Cárgalo en Alumnado o abre la encuesta pegando los correos manualmente.'
+    );
+  }
+
+  const effectiveHashes = computeEffectiveRosterHashes(
+    groupData.studentHashes || [],
+    impData?.excludedHashes || [],
+    impData?.extraHashes || []
+  );
+
+  if (effectiveHashes.length === 0) {
+    throw new HttpsError(
+      'failed-precondition',
+      'El censo efectivo de este módulo tiene 0 alumnos. Añade alumnos en Alumnado o pega los correos manualmente.'
+    );
+  }
+
+  return { groupSalt: groupData.groupSalt, effectiveHashes };
+}
+
 // ============================================================================
 // 1. GESTIÓN DOCENTE / DEPARTAMENTO (REQUIERE AUTH)
 // ============================================================================
 
 /**
- * Abre una encuesta de módulo cargando una lista blanca temporal de hashes.
- * Los correos se procesan exclusivamente en memoria RAM en Madrid y nunca se guardan.
+ * Abre una encuesta de módulo generando una lista blanca temporal de hashes.
+ * Soporta dos modos:
+ * - useRoster=true: lee el censo anual cifrado/hasheado desde Cloud EducaMadrid y encadena HMAC con sal efímera.
+ * - emails=[...]: carga efímera directa en memoria (sin guardar correos).
  */
-export const openSurveyInstance = onCall(async (request) => {
-  const { instanciaId, emails, expirationDays } = request.data || {};
+export const openSurveyInstance = onCall({ secrets: ROSTER_SECRETS }, async (request) => {
+  const { instanciaId, emails = null, useRoster = false, expirationDays } = request.data || {};
   const { instRef, inst } = await assertCanManageInstance(request, instanciaId);
 
   if (inst.estado === 'abierta' && (inst.respuestasCount || 0) > 0) {
@@ -279,39 +407,60 @@ export const openSurveyInstance = onCall(async (request) => {
     );
   }
 
-  if (!Array.isArray(emails) || emails.length === 0) {
-    throw new HttpsError(
-      'invalid-argument',
-      'Debes proporcionar al menos un correo @educa.madrid.org del grupo.'
-    );
-  }
-  if (emails.length > MAX_EMAILS_PER_INSTANCE) {
-    throw new HttpsError(
-      'invalid-argument',
-      `Se superó el máximo permitido de ${MAX_EMAILS_PER_INSTANCE} correos por encuesta.`
-    );
+  let writeResult;
+  let invalidCount = 0;
+  let duplicateCount = 0;
+
+  if (useRoster) {
+    const { groupSalt, effectiveHashes } = await loadEffectiveRosterForInstance(inst);
+    writeResult = await writeWhitelistHashes({
+      instanciaId,
+      campanaId: inst.campanaId,
+      iesId: inst.iesId,
+      groupHashes: effectiveHashes,
+      groupSalt,
+      expirationDays
+    });
+  } else {
+    if (!Array.isArray(emails) || emails.length === 0) {
+      throw new HttpsError(
+        'invalid-argument',
+        'Debes usar el censo anual o proporcionar al menos un correo @educa.madrid.org del grupo.'
+      );
+    }
+    if (emails.length > MAX_EMAILS_PER_INSTANCE) {
+      throw new HttpsError(
+        'invalid-argument',
+        `Se superó el máximo permitido de ${MAX_EMAILS_PER_INSTANCE} correos por encuesta.`
+      );
+    }
+
+    const batchRes = normalizeEmailBatch(emails);
+    invalidCount = batchRes.invalidCount;
+    duplicateCount = batchRes.duplicateCount;
+    if (batchRes.validEmails.length === 0) {
+      throw new HttpsError(
+        'invalid-argument',
+        'No se encontró ningún correo @educa.madrid.org válido en el listado proporcionado.'
+      );
+    }
+
+    writeResult = await writeWhitelistHashes({
+      instanciaId,
+      campanaId: inst.campanaId,
+      iesId: inst.iesId,
+      validEmails: batchRes.validEmails,
+      expirationDays
+    });
   }
 
-  const { validEmails, invalidCount, duplicateCount } = normalizeEmailBatch(emails);
-  if (validEmails.length === 0) {
-    throw new HttpsError(
-      'invalid-argument',
-      'No se encontró ningún correo @educa.madrid.org válido en el listado proporcionado.'
-    );
-  }
-
-  const { publicCode, expiresAt, count } = await writeWhitelistHashes({
-    instanciaId,
-    campanaId: inst.campanaId,
-    iesId: inst.iesId,
-    validEmails,
-    expirationDays
-  });
+  const { publicCode, expiresAt, count } = writeResult;
 
   await instRef.update({
     estado: 'abierta',
     publicCode,
     totalAlumnosSnapshot: count,
+    openedFromRoster: Boolean(useRoster),
     openedAt: FieldValue.serverTimestamp(),
     expiresAt,
     privacyPurged: false,
@@ -331,6 +480,7 @@ export const openSurveyInstance = onCall(async (request) => {
     instanciaId,
     publicCode,
     count,
+    usedRoster: Boolean(useRoster),
     invalidCount,
     duplicateCount,
     expiresAt: expiresAt.toDate().toISOString()
@@ -341,7 +491,7 @@ export const openSurveyInstance = onCall(async (request) => {
  * Rehabilita el voto de un alumno (p. ej. si un compañero quemó su correo)
  * o, si addIfMissing=true, incorpora su hash a la lista blanca abierta.
  */
-export const rehabilitateSurveyEmail = onCall(async (request) => {
+export const rehabilitateSurveyEmail = onCall({ secrets: PEPPER_SECRETS }, async (request) => {
   const { instanciaId, email, addIfMissing = false } = request.data || {};
   const { instRef, inst } = await assertCanManageInstance(request, instanciaId);
 
@@ -364,8 +514,8 @@ export const rehabilitateSurveyEmail = onCall(async (request) => {
       'La encuesta no dispone de lista blanca criptográfica activa.'
     );
   }
-  const { salt, campaignGroupId } = secretSnap.data();
-  const hash = computeSurveyEmailHash(salt, campaignGroupId, cleanEmail);
+  const secretData = secretSnap.data();
+  const hash = computeInstanceEmailHash(secretData, cleanEmail);
   const hashRef = db.collection('encuesta_hashes').doc(`${instanciaId}__${hash}`);
   const hashSnap = await hashRef.get();
 
@@ -421,11 +571,11 @@ export const rehabilitateSurveyEmail = onCall(async (request) => {
 
 /**
  * «Rehacer encuesta»: borra todas las respuestas, comentarios y hashes de la instancia.
- * Si se aporta un nuevo listado de correos, la republica inmediatamente con nueva sal.
- * Si no se aporta listado, la deja en estado 'pendiente' lista para abrir de nuevo.
+ * Si useRoster=true o se aporta un nuevo listado de correos, la republica inmediatamente con nueva sal.
+ * Si no, la deja en estado 'pendiente' lista para abrir de nuevo.
  */
-export const resetSurveyInstance = onCall(async (request) => {
-  const { instanciaId, emails = null, expirationDays } = request.data || {};
+export const resetSurveyInstance = onCall({ secrets: ROSTER_SECRETS }, async (request) => {
+  const { instanciaId, emails = null, useRoster = false, expirationDays } = request.data || {};
   const { instRef, inst } = await assertCanManageInstance(request, instanciaId);
 
   // 1. Borrar respuestas, comentarios privados y artefactos criptográficos previos
@@ -439,34 +589,56 @@ export const resetSurveyInstance = onCall(async (request) => {
     purgeInstanceCryptoArtifacts(instanciaId)
   ]);
 
-  // 2. Si el profesor pasó un nuevo listado de correos, reabrir inmediatamente con nueva sal
-  if (Array.isArray(emails) && emails.length > 0) {
-    if (emails.length > MAX_EMAILS_PER_INSTANCE) {
-      throw new HttpsError(
-        'invalid-argument',
-        `Se superó el máximo permitido de ${MAX_EMAILS_PER_INSTANCE} correos.`
-      );
-    }
-    const { validEmails, invalidCount, duplicateCount } = normalizeEmailBatch(emails);
-    if (validEmails.length === 0) {
-      throw new HttpsError(
-        'invalid-argument',
-        'No se encontró ningún correo @educa.madrid.org válido en el listado proporcionado.'
-      );
+  // 2. Reapertura inmediata desde censo anual o listado manual
+  const shouldReopen = Boolean(useRoster) || (Array.isArray(emails) && emails.length > 0);
+  if (shouldReopen) {
+    let writeResult;
+    let invalidCount = 0;
+    let duplicateCount = 0;
+
+    if (useRoster) {
+      const { groupSalt, effectiveHashes } = await loadEffectiveRosterForInstance(inst);
+      writeResult = await writeWhitelistHashes({
+        instanciaId,
+        campanaId: inst.campanaId,
+        iesId: inst.iesId,
+        groupHashes: effectiveHashes,
+        groupSalt,
+        expirationDays
+      });
+    } else {
+      if (emails.length > MAX_EMAILS_PER_INSTANCE) {
+        throw new HttpsError(
+          'invalid-argument',
+          `Se superó el máximo permitido de ${MAX_EMAILS_PER_INSTANCE} correos.`
+        );
+      }
+      const batchRes = normalizeEmailBatch(emails);
+      invalidCount = batchRes.invalidCount;
+      duplicateCount = batchRes.duplicateCount;
+      if (batchRes.validEmails.length === 0) {
+        throw new HttpsError(
+          'invalid-argument',
+          'No se encontró ningún correo @educa.madrid.org válido en el listado proporcionado.'
+        );
+      }
+
+      writeResult = await writeWhitelistHashes({
+        instanciaId,
+        campanaId: inst.campanaId,
+        iesId: inst.iesId,
+        validEmails: batchRes.validEmails,
+        expirationDays
+      });
     }
 
-    const { publicCode, expiresAt, count } = await writeWhitelistHashes({
-      instanciaId,
-      campanaId: inst.campanaId,
-      iesId: inst.iesId,
-      validEmails,
-      expirationDays
-    });
+    const { publicCode, expiresAt, count } = writeResult;
 
     await instRef.update({
       estado: 'abierta',
       publicCode,
       totalAlumnosSnapshot: count,
+      openedFromRoster: Boolean(useRoster),
       respuestasCount: 0,
       rehacerCount: FieldValue.increment(1),
       openedAt: FieldValue.serverTimestamp(),
@@ -487,6 +659,7 @@ export const resetSurveyInstance = onCall(async (request) => {
     return {
       ok: true,
       reopened: true,
+      usedRoster: Boolean(useRoster),
       publicCode,
       count,
       invalidCount,
@@ -684,7 +857,7 @@ export const getPublicSurveyInfo = onCall(async (request) => {
  * Comprueba en memoria si el correo introducido pertenece a la lista blanca temporal
  * y no ha votado todavía. Nunca guarda ni loguea el correo.
  */
-export const verifySurveyAccess = onCall(async (request) => {
+export const verifySurveyAccess = onCall({ secrets: PEPPER_SECRETS }, async (request) => {
   const { instanciaId, email } = request.data || {};
   if (!instanciaId || typeof instanciaId !== 'string') {
     throw new HttpsError('invalid-argument', 'Falta el identificador de la encuesta.');
@@ -713,8 +886,8 @@ export const verifySurveyAccess = onCall(async (request) => {
     };
   }
 
-  const { salt, campaignGroupId } = secretSnap.data();
-  const hash = computeSurveyEmailHash(salt, campaignGroupId, cleanEmail);
+  const secretData = secretSnap.data();
+  const hash = computeInstanceEmailHash(secretData, cleanEmail);
   const hashSnap = await db.collection('encuesta_hashes').doc(`${instanciaId}__${hash}`).get();
 
   if (!hashSnap.exists) {
@@ -742,7 +915,7 @@ export const verifySurveyAccess = onCall(async (request) => {
  * Registra de forma atómica una respuesta 100% anónima y quema el hash en la lista blanca.
  * La respuesta y los comentarios privados no contienen ningún identificador del alumno ni el hash.
  */
-export const submitAnonymousSurvey = onCall(async (request) => {
+export const submitAnonymousSurvey = onCall({ secrets: PEPPER_SECRETS }, async (request) => {
   const { instanciaId, email, ratings, openAnswers } = request.data || {};
   if (!instanciaId || typeof instanciaId !== 'string') {
     throw new HttpsError('invalid-argument', 'Falta el identificador de la encuesta.');
@@ -780,8 +953,8 @@ export const submitAnonymousSurvey = onCall(async (request) => {
     throw new HttpsError('invalid-argument', validation.error);
   }
 
-  const { salt, campaignGroupId } = preSecretSnap.data();
-  const hash = computeSurveyEmailHash(salt, campaignGroupId, cleanEmail);
+  const secretData = preSecretSnap.data();
+  const hash = computeInstanceEmailHash(secretData, cleanEmail);
   const hashRef = db.collection('encuesta_hashes').doc(`${instanciaId}__${hash}`);
   const todayDay = new Date().toISOString().split('T')[0];
 
@@ -861,7 +1034,13 @@ export const submitAnonymousSurvey = onCall(async (request) => {
  * Cierra y purga automáticamente cualquier encuesta abierta cuya fecha de expiración
  * haya vencido, destruyendo su sal y sus hashes incluso si nadie la cerró manualmente.
  */
-export const autoPurgeExpiredSurveys = onSchedule('every 24 hours', async () => {
+export const autoPurgeExpiredSurveys = onSchedule(
+  {
+    schedule: 'every 24 hours',
+    region: 'europe-west1',
+    timeZone: 'Europe/Madrid'
+  },
+  async () => {
   const now = Timestamp.now();
   const expiredSnap = await db
     .collection('encuesta_instancias')
@@ -893,148 +1072,627 @@ export const autoPurgeExpiredSurveys = onSchedule('every 24 hours', async () => 
 });
 
 // ============================================================================
-// 4. DIAGNÓSTICO TEMPORAL DE CONECTIVIDAD WEBDAV (CLOUD EDUCAMADRID)
+// 4. CENSO ANUAL CIEGO (CIFRADO AES-256-GCM + HASHEADO EN CLOUD EDUCAMADRID)
 // ============================================================================
 
-const CLOUD_EDUCA_WEBDAV_TOKEN = defineSecret('CLOUD_EDUCA_WEBDAV_TOKEN');
-const CLOUD_EDUCA_WEBDAV_PASSWORD = defineSecret('CLOUD_EDUCA_WEBDAV_PASSWORD');
-const CENSO_AES_KEY = defineSecret('CENSO_AES_KEY');
+async function assertCanManageGroupRoster(request, grupoId) {
+  if (!grupoId || typeof grupoId !== 'string') {
+    throw new HttpsError('invalid-argument', 'Falta el identificador del grupo.');
+  }
+  const caller = await getCallerProfile(request);
+  const groupSnap = await db.collection('ies_grupos').doc(grupoId).get();
+  if (!groupSnap.exists) {
+    throw new HttpsError('not-found', 'El grupo indicado no existe.');
+  }
+  const group = { id: groupSnap.id, ...groupSnap.data() };
+  if (!isManagerForScope(caller.activeRoles, group.iesId, '')) {
+    throw new HttpsError(
+      'permission-denied',
+      'Solo el Jefe de Departamento o Dirección puede gestionar el censo base de un grupo.'
+    );
+  }
+  return { caller, group };
+}
 
-const CLOUD_EDUCA_WEBDAV_BASE = 'https://cloud.educa.madrid.org/public.php/webdav';
+async function assertCanManageImparticionRoster(request, imparticionId) {
+  if (!imparticionId || typeof imparticionId !== 'string') {
+    throw new HttpsError('invalid-argument', 'Falta el identificador de la impartición.');
+  }
+  const caller = await getCallerProfile(request);
+  const impSnap = await db.collection('ies_imparticiones').doc(imparticionId).get();
+  if (!impSnap.exists) {
+    throw new HttpsError('not-found', 'La impartición indicada no existe.');
+  }
+  const imp = { id: impSnap.id, ...impSnap.data() };
+  const isOwner = imp.usuarioId && imp.usuarioId === caller.uid;
+  const isMgr = isManagerForScope(caller.activeRoles, imp.iesId, imp.departamento);
+  if (!isOwner && !isMgr) {
+    throw new HttpsError(
+      'permission-denied',
+      'Solo el profesor titular del módulo o un responsable puede gestionar el censo de esta impartición.'
+    );
+  }
+  return { caller, imp, isManager: isMgr };
+}
+
+async function ensureGroupRosterDoc(storage, { iesId, cursoAcademicoId, grupoId, grupoNombre, caller }) {
+  const groupPath = buildGroupRosterPath(cursoAcademicoId, grupoId);
+  const existing = await storage.readEncryptedJson(groupPath);
+  if (existing.exists && existing.data?.groupSalt) {
+    return existing.data;
+  }
+
+  const initRes = await storage.updateEncryptedJson(groupPath, (cur) => {
+    if (cur && cur.groupSalt) {
+      return { skipWrite: true };
+    }
+    return {
+      nextData: {
+        v: 1,
+        iesId: iesId || '',
+        cursoAcademicoId,
+        grupoId,
+        grupoNombre: grupoNombre || '',
+        groupSalt: generateGroupSalt(),
+        studentHashes: [],
+        updatedAt: new Date().toISOString(),
+        updatedBy: caller.uid,
+        updatedByName: getCallerDisplayName(caller)
+      }
+    };
+  });
+
+  return initRes.data;
+}
 
 /**
- * Prueba temporal (solo admin) para verificar conectividad, cifrado AES-256-GCM,
- * lectura/escritura, control de concurrencia ETag/If-Match y limpieza desde
- * europe-southwest1 (Madrid) contra Cloud EducaMadrid.
+ * Devuelve únicamente contadores y metadatos (CERO correos, CERO hashes)
+ * del censo anual almacenado en Cloud EducaMadrid para los grupos e imparticiones
+ * visibles por el docente o responsable autenticado.
  */
-export const testCloudEducaWebDav = onCall(
-  {
-    secrets: [CLOUD_EDUCA_WEBDAV_TOKEN, CLOUD_EDUCA_WEBDAV_PASSWORD, CENSO_AES_KEY]
-  },
-  async (request) => {
-    const caller = await getCallerProfile(request);
-    const isAdmin = caller.activeRoles.some((r) => ADMIN_ROLES.has(r.rol));
-    if (!isAdmin) {
-      throw new HttpsError('permission-denied', 'Solo administradores pueden ejecutar este diagnóstico.');
-    }
-
-    const token = CLOUD_EDUCA_WEBDAV_TOKEN.value().trim();
-    const password = CLOUD_EDUCA_WEBDAV_PASSWORD.value().trim();
-    const aesKeyHex = CENSO_AES_KEY.value().trim();
-
-    if (!token || !password || aesKeyHex.length !== 64) {
-      throw new HttpsError('failed-precondition', 'Faltan secretos válidos en Secret Manager.');
-    }
-
-    const authHeader = `Basic ${Buffer.from(`${token}:${password}`, 'utf8').toString('base64')}`;
-    const aesKey = Buffer.from(aesKeyHex, 'hex');
-    const testFileName = `_healthcheck_${Date.now()}.enc.json`;
-    const testUrl = `${CLOUD_EDUCA_WEBDAV_BASE}/${testFileName}`;
-
-    const steps = {};
-
-    try {
-      // 1. PROPFIND raíz
-      const propRes = await fetch(`${CLOUD_EDUCA_WEBDAV_BASE}/`, {
-        method: 'PROPFIND',
-        headers: { Authorization: authHeader, Depth: '1' }
-      });
-      steps.propfind = { status: propRes.status, ok: propRes.status === 207 };
-      if (!steps.propfind.ok) {
-        return { ok: false, region: 'europe-southwest1', steps };
-      }
-
-      // 2. Cifrar payload de prueba con AES-256-GCM y subir con PUT
-      const payload = { ok: true, region: 'europe-southwest1', ts: new Date().toISOString() };
-      const iv = crypto.randomBytes(12);
-      const cipher = crypto.createCipheriv('aes-256-gcm', aesKey, iv);
-      const enc = Buffer.concat([cipher.update(JSON.stringify(payload), 'utf8'), cipher.final()]);
-      const tag = cipher.getAuthTag();
-      const envelope = JSON.stringify({
-        v: 1,
-        alg: 'aes-256-gcm',
-        iv: iv.toString('base64'),
-        tag: tag.toString('base64'),
-        ct: enc.toString('base64')
-      });
-
-      const putRes = await fetch(testUrl, {
-        method: 'PUT',
-        headers: {
-          Authorization: authHeader,
-          'Content-Type': 'application/json; charset=utf-8'
-        },
-        body: envelope
-      });
-      const etag = putRes.headers.get('etag');
-      steps.put = { status: putRes.status, ok: putRes.status === 201 || putRes.status === 204, hasEtag: Boolean(etag) };
-      if (!steps.put.ok) {
-        return { ok: false, region: 'europe-southwest1', steps };
-      }
-
-      // 3. GET + descifrado
-      const getRes = await fetch(testUrl, {
-        method: 'GET',
-        headers: { Authorization: authHeader }
-      });
-      const getEtag = getRes.headers.get('etag') || etag;
-      let decryptedMatch = false;
-      if (getRes.status === 200) {
-        const parsed = await getRes.json();
-        const decipher = crypto.createDecipheriv('aes-256-gcm', aesKey, Buffer.from(parsed.iv, 'base64'));
-        decipher.setAuthTag(Buffer.from(parsed.tag, 'base64'));
-        const dec = Buffer.concat([
-          decipher.update(Buffer.from(parsed.ct, 'base64')),
-          decipher.final()
-        ]).toString('utf8');
-        const restored = JSON.parse(dec);
-        decryptedMatch = restored.ts === payload.ts && restored.ok === true;
-      }
-      steps.getAndDecrypt = { status: getRes.status, ok: getRes.status === 200 && decryptedMatch };
-
-      // 4. Control de concurrencia: If-Match erróneo -> debe devolver 412
-      const badMatchRes = await fetch(testUrl, {
-        method: 'PUT',
-        headers: {
-          Authorization: authHeader,
-          'Content-Type': 'application/json; charset=utf-8',
-          'If-Match': '"etag-invalido-123"'
-        },
-        body: envelope
-      });
-      steps.etagConflict412 = { status: badMatchRes.status, ok: badMatchRes.status === 412 };
-
-      // 5. Control de concurrencia: If-Match válido -> debe devolver 204/201
-      const goodMatchRes = await fetch(testUrl, {
-        method: 'PUT',
-        headers: {
-          Authorization: authHeader,
-          'Content-Type': 'application/json; charset=utf-8',
-          ...(getEtag ? { 'If-Match': getEtag } : {})
-        },
-        body: envelope
-      });
-      steps.etagMatch = {
-        status: goodMatchRes.status,
-        ok: Boolean(getEtag) && (goodMatchRes.status === 204 || goodMatchRes.status === 201)
-      };
-
-      // 6. Limpieza DELETE
-      const delRes = await fetch(testUrl, {
-        method: 'DELETE',
-        headers: { Authorization: authHeader }
-      });
-      steps.cleanupDelete = { status: delRes.status, ok: delRes.status === 204 || delRes.status === 200 };
-
-      const allOk = Object.values(steps).every((s) => s.ok);
-      return { ok: allOk, region: 'europe-southwest1', steps };
-    } catch (error) {
-      return {
-        ok: false,
-        region: 'europe-southwest1',
-        steps,
-        error: error?.message || String(error)
-      };
-    }
+export const getRosterSummary = onCall({ secrets: ROSTER_SECRETS }, async (request) => {
+  const { iesId, cursoAcademicoId, groupIds = [], imparticionIds = [] } = request.data || {};
+  if (!iesId || !cursoAcademicoId) {
+    throw new HttpsError('invalid-argument', 'Faltan iesId o cursoAcademicoId.');
   }
-);
+
+  const caller = await getCallerProfile(request);
+  const hasIesRole = caller.activeRoles.some(
+    (r) => r.rol === 'superadmin' || r.iesId === iesId
+  );
+  if (!hasIesRole) {
+    throw new HttpsError('permission-denied', 'No tienes rol activo en este centro.');
+  }
+
+  const uniqueGroupIds = [...new Set((Array.isArray(groupIds) ? groupIds : []).filter(Boolean))].slice(0, 100);
+  const uniqueImpIds = [...new Set((Array.isArray(imparticionIds) ? imparticionIds : []).filter(Boolean))].slice(0, 200);
+
+  const storage = getCloudRosterStorage();
+
+  // Leer documentos de imparticiones en Firestore para verificar pertenencia a grupoId
+  const impDocsMap = {};
+  if (uniqueImpIds.length > 0) {
+    const impRefs = uniqueImpIds.map((id) => db.collection('ies_imparticiones').doc(id));
+    const impSnaps = await db.getAll(...impRefs);
+    impSnaps.forEach((snap) => {
+      if (!snap.exists) return;
+      const d = snap.data();
+      if (d.iesId !== iesId || d.cursoAcademicoId !== cursoAcademicoId) return;
+      const canSee =
+        d.usuarioId === caller.uid ||
+        isManagerForScope(caller.activeRoles, d.iesId, d.departamento);
+      if (canSee) {
+        impDocsMap[snap.id] = { id: snap.id, ...d };
+        if (d.grupoId && !uniqueGroupIds.includes(d.grupoId)) {
+          uniqueGroupIds.push(d.grupoId);
+        }
+      }
+    });
+  }
+
+  // Leer en paralelo desde Cloud EducaMadrid
+  const groupDataMap = {};
+  await Promise.all(
+    uniqueGroupIds.map(async (gId) => {
+      try {
+        const res = await storage.readEncryptedJson(buildGroupRosterPath(cursoAcademicoId, gId));
+        if (res.exists && res.data) {
+          groupDataMap[gId] = res.data;
+        }
+      } catch (err) {
+        console.error(`Error leyendo censo del grupo ${gId}:`, err?.message || err);
+      }
+    })
+  );
+
+  const impDataMap = {};
+  const allowedImpIds = Object.keys(impDocsMap);
+  await Promise.all(
+    allowedImpIds.map(async (impId) => {
+      try {
+        const res = await storage.readEncryptedJson(buildImparticionRosterPath(cursoAcademicoId, impId));
+        if (res.exists && res.data) {
+          impDataMap[impId] = res.data;
+        }
+      } catch (err) {
+        console.error(`Error leyendo censo de impartición ${impId}:`, err?.message || err);
+      }
+    })
+  );
+
+  const groupsSummary = {};
+  uniqueGroupIds.forEach((gId) => {
+    const gData = groupDataMap[gId];
+    groupsSummary[gId] = {
+      count: Array.isArray(gData?.studentHashes) ? gData.studentHashes.length : 0,
+      initialized: Boolean(gData?.groupSalt),
+      updatedAt: gData?.updatedAt || null,
+      updatedByName: gData?.updatedByName || null
+    };
+  });
+
+  const imparticionesSummary = {};
+  allowedImpIds.forEach((impId) => {
+    const impMeta = impDocsMap[impId];
+    const gData = groupDataMap[impMeta.grupoId] || null;
+    const iData = impDataMap[impId] || null;
+    const groupHashes = Array.isArray(gData?.studentHashes) ? gData.studentHashes : [];
+    const excludedHashes = Array.isArray(iData?.excludedHashes) ? iData.excludedHashes : [];
+    const extraHashes = Array.isArray(iData?.extraHashes) ? iData.extraHashes : [];
+    const effective = computeEffectiveRosterHashes(groupHashes, excludedHashes, extraHashes);
+
+    imparticionesSummary[impId] = {
+      grupoId: impMeta.grupoId,
+      groupCount: groupHashes.length,
+      excludedCount: excludedHashes.length,
+      extraCount: extraHashes.length,
+      effectiveCount: effective.length,
+      isCustomized: excludedHashes.length > 0 || extraHashes.length > 0,
+      updatedAt: iData?.updatedAt || gData?.updatedAt || null,
+      updatedByName: iData?.updatedByName || gData?.updatedByName || null
+    };
+  });
+
+  return {
+    ok: true,
+    groups: groupsSummary,
+    imparticiones: imparticionesSummary
+  };
+});
+
+/**
+ * Caso de Uso 1 — Jefe de Departamento: gestionar censo ciego de un grupo.
+ * Acciones: 'replace_list' | 'add_one' | 'remove_one'
+ */
+export const manageGroupRoster = onCall({ secrets: ROSTER_SECRETS }, async (request) => {
+  const { grupoId, action, emails = null, email = null } = request.data || {};
+  const { caller, group } = await assertCanManageGroupRoster(request, grupoId);
+
+  if (!group.cursoAcademicoId) {
+    throw new HttpsError('failed-precondition', 'El grupo no tiene curso académico asignado.');
+  }
+
+  const storage = getCloudRosterStorage();
+  const pepper = getHmacPepper();
+  const groupPath = buildGroupRosterPath(group.cursoAcademicoId, grupoId);
+  const actorName = getCallerDisplayName(caller);
+
+  if (action === 'replace_list') {
+    if (!Array.isArray(emails)) {
+      throw new HttpsError('invalid-argument', 'Debes proporcionar una lista de correos.');
+    }
+    if (emails.length > MAX_EMAILS_PER_INSTANCE) {
+      throw new HttpsError(
+        'invalid-argument',
+        `Se superó el máximo permitido de ${MAX_EMAILS_PER_INSTANCE} correos.`
+      );
+    }
+
+    const { validEmails, invalidCount, duplicateCount } = normalizeEmailBatch(emails);
+    if (validEmails.length === 0) {
+      throw new HttpsError(
+        'invalid-argument',
+        'No se encontró ningún correo @educa.madrid.org válido en el listado proporcionado.'
+      );
+    }
+
+    const { result } = await storage.updateEncryptedJson(groupPath, (cur) => {
+      const groupSalt = cur?.groupSalt || generateGroupSalt();
+      const prevHashes = Array.isArray(cur?.studentHashes) ? cur.studentHashes : [];
+      const incomingHashes = validEmails.map((em) =>
+        computeGroupStudentHash(groupSalt, pepper, em)
+      );
+      const diff = diffRosterHashes(prevHashes, incomingHashes);
+
+      return {
+        nextData: {
+          v: 1,
+          iesId: group.iesId || '',
+          cursoAcademicoId: group.cursoAcademicoId,
+          grupoId,
+          grupoNombre: group.nombre || '',
+          groupSalt,
+          studentHashes: incomingHashes,
+          updatedAt: new Date().toISOString(),
+          updatedBy: caller.uid,
+          updatedByName: actorName
+        },
+        result: {
+          status: 'replaced',
+          totalCount: incomingHashes.length,
+          previousCount: prevHashes.length,
+          keptCount: diff.alreadyPresentCount,
+          addedCount: diff.newCount,
+          removedCount: diff.existingNotInIncomingCount,
+          invalidCount,
+          duplicateCount
+        }
+      };
+    });
+
+    return { ok: true, ...result };
+  }
+
+  if (action === 'add_one') {
+    const { email: cleanEmail, error } = normalizeStudentEmail(email);
+    if (error || !cleanEmail) {
+      throw new HttpsError('invalid-argument', error || 'Correo no válido.');
+    }
+
+    const { result } = await storage.updateEncryptedJson(groupPath, (cur) => {
+      const groupSalt = cur?.groupSalt || generateGroupSalt();
+      const prevHashes = Array.isArray(cur?.studentHashes) ? cur.studentHashes : [];
+      const h = computeGroupStudentHash(groupSalt, pepper, cleanEmail);
+
+      if (prevHashes.includes(h)) {
+        return {
+          skipWrite: true,
+          result: {
+            status: 'already_exists',
+            totalCount: prevHashes.length,
+            message: 'Ese alumno ya estaba registrado en este grupo.'
+          }
+        };
+      }
+
+      const nextHashes = [...prevHashes, h];
+      return {
+        nextData: {
+          v: 1,
+          iesId: group.iesId || '',
+          cursoAcademicoId: group.cursoAcademicoId,
+          grupoId,
+          grupoNombre: group.nombre || '',
+          groupSalt,
+          studentHashes: nextHashes,
+          updatedAt: new Date().toISOString(),
+          updatedBy: caller.uid,
+          updatedByName: actorName
+        },
+        result: {
+          status: 'added',
+          totalCount: nextHashes.length,
+          message: 'Alumno añadido al censo cifrado del grupo.'
+        }
+      };
+    });
+
+    return { ok: true, ...result };
+  }
+
+  if (action === 'remove_one') {
+    const { email: cleanEmail, error } = normalizeStudentEmail(email);
+    if (error || !cleanEmail) {
+      throw new HttpsError('invalid-argument', error || 'Correo no válido.');
+    }
+
+    const { result } = await storage.updateEncryptedJson(groupPath, (cur) => {
+      if (!cur || !cur.groupSalt || !Array.isArray(cur.studentHashes)) {
+        return {
+          skipWrite: true,
+          result: {
+            ok: false,
+            status: 'not_found',
+            totalCount: 0,
+            message: 'Este grupo todavía no tiene alumnos registrados.'
+          }
+        };
+      }
+
+      const h = computeGroupStudentHash(cur.groupSalt, pepper, cleanEmail);
+      if (!cur.studentHashes.includes(h)) {
+        return {
+          skipWrite: true,
+          result: {
+            ok: false,
+            status: 'not_found',
+            totalCount: cur.studentHashes.length,
+            message: 'Ese correo no figura en el censo de este grupo.'
+          }
+        };
+      }
+
+      const nextHashes = cur.studentHashes.filter((item) => item !== h);
+      return {
+        nextData: {
+          ...cur,
+          studentHashes: nextHashes,
+          updatedAt: new Date().toISOString(),
+          updatedBy: caller.uid,
+          updatedByName: actorName
+        },
+        result: {
+          ok: true,
+          status: 'removed',
+          totalCount: nextHashes.length,
+          message: 'Alumno eliminado del censo del grupo.'
+        }
+      };
+    });
+
+    return { ok: result.ok !== false, ...result };
+  }
+
+  throw new HttpsError('invalid-argument', `Acción no soportada: "${action}".`);
+});
+
+/**
+ * Caso de Uso 2 — Profesor: gestionar censo ciego de una impartición con herencia viva del grupo.
+ * Acciones: 'add_one' | 'remove_one' | 'merge_list' | 'replace_list' | 'reset_inherit'
+ */
+export const manageImparticionRoster = onCall({ secrets: ROSTER_SECRETS }, async (request) => {
+  const { imparticionId, action, emails = null, email = null } = request.data || {};
+  const { caller, imp } = await assertCanManageImparticionRoster(request, imparticionId);
+
+  if (!imp.cursoAcademicoId || !imp.grupoId) {
+    throw new HttpsError('failed-precondition', 'La impartición no tiene curso o grupo asignado.');
+  }
+
+  const storage = getCloudRosterStorage();
+  const pepper = getHmacPepper();
+  const impPath = buildImparticionRosterPath(imp.cursoAcademicoId, imparticionId);
+  const actorName = getCallerDisplayName(caller);
+
+  const groupData = await ensureGroupRosterDoc(storage, {
+    iesId: imp.iesId,
+    cursoAcademicoId: imp.cursoAcademicoId,
+    grupoId: imp.grupoId,
+    grupoNombre: imp.grupoNombre || '',
+    caller
+  });
+
+  const groupSalt = groupData.groupSalt;
+  const groupHashes = Array.isArray(groupData.studentHashes) ? groupData.studentHashes : [];
+  const groupSet = new Set(groupHashes);
+
+  if (action === 'reset_inherit') {
+    await storage.deletePath(impPath);
+    return {
+      ok: true,
+      status: 'reset_inherit',
+      effectiveCount: groupHashes.length,
+      message: 'El módulo vuelve a heredar exactamente el listado del grupo.'
+    };
+  }
+
+  if (action === 'add_one') {
+    const { email: cleanEmail, error } = normalizeStudentEmail(email);
+    if (error || !cleanEmail) {
+      throw new HttpsError('invalid-argument', error || 'Correo no válido.');
+    }
+    const h = computeGroupStudentHash(groupSalt, pepper, cleanEmail);
+
+    const { result } = await storage.updateEncryptedJson(impPath, (cur) => {
+      const excluded = Array.isArray(cur?.excludedHashes) ? cur.excludedHashes : [];
+      const extra = Array.isArray(cur?.extraHashes) ? cur.extraHashes : [];
+      const effectiveBefore = computeEffectiveRosterHashes(groupHashes, excluded, extra);
+
+      if (effectiveBefore.includes(h)) {
+        return {
+          skipWrite: true,
+          result: {
+            status: 'already_exists',
+            effectiveCount: effectiveBefore.length,
+            message: 'Ese alumno ya estaba incluido en este módulo (heredado del grupo o añadido previamente).'
+          }
+        };
+      }
+
+      let nextExcluded = excluded;
+      let nextExtra = extra;
+      let status = 'added_extra';
+      let message = 'Alumno añadido a este módulo (fuera del grupo base).';
+
+      if (groupSet.has(h) && excluded.includes(h)) {
+        nextExcluded = excluded.filter((x) => x !== h);
+        status = 'restored';
+        message = 'Alumno reactivado en este módulo (pertenece al grupo base).';
+      } else if (!groupSet.has(h)) {
+        nextExtra = [...extra, h];
+      }
+
+      const effectiveAfter = computeEffectiveRosterHashes(groupHashes, nextExcluded, nextExtra);
+      return {
+        nextData: {
+          v: 1,
+          iesId: imp.iesId || '',
+          cursoAcademicoId: imp.cursoAcademicoId,
+          imparticionId,
+          grupoId: imp.grupoId,
+          excludedHashes: nextExcluded,
+          extraHashes: nextExtra,
+          updatedAt: new Date().toISOString(),
+          updatedBy: caller.uid,
+          updatedByName: actorName
+        },
+        result: {
+          status,
+          effectiveCount: effectiveAfter.length,
+          message
+        }
+      };
+    });
+
+    return { ok: true, ...result };
+  }
+
+  if (action === 'remove_one') {
+    const { email: cleanEmail, error } = normalizeStudentEmail(email);
+    if (error || !cleanEmail) {
+      throw new HttpsError('invalid-argument', error || 'Correo no válido.');
+    }
+    const h = computeGroupStudentHash(groupSalt, pepper, cleanEmail);
+
+    const { result } = await storage.updateEncryptedJson(impPath, (cur) => {
+      const excluded = Array.isArray(cur?.excludedHashes) ? cur.excludedHashes : [];
+      const extra = Array.isArray(cur?.extraHashes) ? cur.extraHashes : [];
+      const effectiveBefore = computeEffectiveRosterHashes(groupHashes, excluded, extra);
+
+      if (!effectiveBefore.includes(h)) {
+        return {
+          skipWrite: true,
+          result: {
+            ok: false,
+            status: 'not_found',
+            effectiveCount: effectiveBefore.length,
+            message: 'Ese alumno no figuraba en el censo efectivo de este módulo.'
+          }
+        };
+      }
+
+      const nextExtra = extra.filter((x) => x !== h);
+      const nextExcluded =
+        groupSet.has(h) && !excluded.includes(h) ? [...excluded, h] : excluded;
+      const effectiveAfter = computeEffectiveRosterHashes(groupHashes, nextExcluded, nextExtra);
+
+      return {
+        nextData: {
+          v: 1,
+          iesId: imp.iesId || '',
+          cursoAcademicoId: imp.cursoAcademicoId,
+          imparticionId,
+          grupoId: imp.grupoId,
+          excludedHashes: nextExcluded,
+          extraHashes: nextExtra,
+          updatedAt: new Date().toISOString(),
+          updatedBy: caller.uid,
+          updatedByName: actorName
+        },
+        result: {
+          ok: true,
+          status: 'removed',
+          effectiveCount: effectiveAfter.length,
+          message: 'Alumno retirado de este módulo (no afectará al grupo ni a otros módulos).'
+        }
+      };
+    });
+
+    return { ok: result.ok !== false, ...result };
+  }
+
+  if (action === 'merge_list' || action === 'replace_list') {
+    if (!Array.isArray(emails)) {
+      throw new HttpsError('invalid-argument', 'Debes proporcionar una lista de correos.');
+    }
+    if (emails.length > MAX_EMAILS_PER_INSTANCE) {
+      throw new HttpsError(
+        'invalid-argument',
+        `Se superó el máximo permitido de ${MAX_EMAILS_PER_INSTANCE} correos.`
+      );
+    }
+
+    const { validEmails, invalidCount, duplicateCount } = normalizeEmailBatch(emails);
+    if (validEmails.length === 0) {
+      throw new HttpsError(
+        'invalid-argument',
+        'No se encontró ningún correo @educa.madrid.org válido en el listado proporcionado.'
+      );
+    }
+
+    const incomingHashes = validEmails.map((em) =>
+      computeGroupStudentHash(groupSalt, pepper, em)
+    );
+    const incomingSet = new Set(incomingHashes);
+
+    const { result } = await storage.updateEncryptedJson(impPath, (cur) => {
+      const excluded = Array.isArray(cur?.excludedHashes) ? cur.excludedHashes : [];
+      const extra = Array.isArray(cur?.extraHashes) ? cur.extraHashes : [];
+      const effectiveBefore = computeEffectiveRosterHashes(groupHashes, excluded, extra);
+      const diff = diffRosterHashes(effectiveBefore, incomingHashes);
+
+      let nextExcluded;
+      let nextExtra;
+
+      if (action === 'replace_list') {
+        nextExcluded = groupHashes.filter((gh) => !incomingSet.has(gh));
+        nextExtra = incomingHashes.filter((ih) => !groupSet.has(ih));
+      } else {
+        // merge_list: añadir faltantes y reactivar excluidos presentes, manteniendo los ya existentes
+        nextExcluded = excluded.filter((eh) => !incomingSet.has(eh));
+        const extraSet = new Set(extra);
+        for (const ih of incomingHashes) {
+          if (!groupSet.has(ih)) {
+            extraSet.add(ih);
+          }
+        }
+        nextExtra = Array.from(extraSet);
+      }
+
+      const effectiveAfter = computeEffectiveRosterHashes(groupHashes, nextExcluded, nextExtra);
+      return {
+        nextData: {
+          v: 1,
+          iesId: imp.iesId || '',
+          cursoAcademicoId: imp.cursoAcademicoId,
+          imparticionId,
+          grupoId: imp.grupoId,
+          excludedHashes: nextExcluded,
+          extraHashes: nextExtra,
+          updatedAt: new Date().toISOString(),
+          updatedBy: caller.uid,
+          updatedByName: actorName
+        },
+        result: {
+          status: action === 'replace_list' ? 'replaced' : 'merged',
+          effectiveCount: effectiveAfter.length,
+          previousCount: effectiveBefore.length,
+          alreadyPresentCount: diff.alreadyPresentCount,
+          addedCount: diff.newCount,
+          existingNotInListCount: diff.existingNotInIncomingCount,
+          invalidCount,
+          duplicateCount
+        }
+      };
+    });
+
+    return { ok: true, ...result };
+  }
+
+  throw new HttpsError('invalid-argument', `Acción no soportada: "${action}".`);
+});
+
+/**
+ * Purga anual (Art. 5.1.e RGPD): elimina por completo el directorio cifrado
+ * de un curso académico en Cloud EducaMadrid (grupos, sales de grupo e imparticiones).
+ */
+export const purgeAcademicYearRoster = onCall({ secrets: ROSTER_SECRETS }, async (request) => {
+  const { iesId, cursoAcademicoId } = request.data || {};
+  if (!iesId || !cursoAcademicoId) {
+    throw new HttpsError('invalid-argument', 'Faltan iesId o cursoAcademicoId.');
+  }
+  const caller = await getCallerProfile(request);
+  if (!isManagerForScope(caller.activeRoles, iesId, '')) {
+    throw new HttpsError(
+      'permission-denied',
+      'Solo el Jefe de Departamento o Dirección puede purgar el censo anual de un curso.'
+    );
+  }
+
+  const storage = getCloudRosterStorage();
+  const res = await storage.deletePath(buildAcademicYearDirPath(cursoAcademicoId));
+  return {
+    ok: true,
+    cursoAcademicoId,
+    deleted: res.deleted
+  };
+});

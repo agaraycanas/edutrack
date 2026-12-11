@@ -6,7 +6,12 @@ import {
   generatePublicCode,
   normalizePublicCode,
   generateCampaignSecret,
+  generateGroupSalt,
   computeSurveyEmailHash,
+  computeGroupStudentHash,
+  computeChainedVoteHash,
+  computeEffectiveRosterHashes,
+  diffRosterHashes,
   validateSurveyPayload
 } from './surveyCrypto.js';
 

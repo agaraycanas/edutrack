@@ -130,6 +130,97 @@ export function computeSurveyEmailHash(salt, campaignGroupId, normalizedEmail) {
 }
 
 /**
+ * Genera una sal aleatoria de 256 bits (64 hex) para un grupo académico anual.
+ */
+export function generateGroupSalt() {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+/**
+ * Capa 1 (Censo anual por grupo):
+ * Calcula H_grupo = HMAC-SHA256(groupSalt + ":" + pepper, emailNormalizado).
+ */
+export function computeGroupStudentHash(groupSalt, pepper, normalizedEmail) {
+  if (!groupSalt || !pepper || !normalizedEmail) {
+    throw new Error('Parámetros incompletos para calcular el hash de grupo.');
+  }
+  const cleanEmail = String(normalizedEmail).trim().toLowerCase();
+  return crypto
+    .createHmac('sha256', `${String(groupSalt)}:${String(pepper)}`)
+    .update(cleanEmail)
+    .digest('hex');
+}
+
+/**
+ * Capa 2 (Encuesta efímera por impartición + campaña):
+ * Encadena H_voto = HMAC-SHA256(salInstancia, H_grupo + ":" + campaignGroupId).
+ * Al cerrar la encuesta se destruyen salInstancia y los H_voto.
+ */
+export function computeChainedVoteHash(instanceSalt, campaignGroupId, groupHash) {
+  if (!instanceSalt || !campaignGroupId || !groupHash) {
+    throw new Error('Parámetros incompletos para calcular el hash encadenado de votación.');
+  }
+  return crypto
+    .createHmac('sha256', String(instanceSalt))
+    .update(`${String(groupHash)}:${String(campaignGroupId)}`)
+    .digest('hex');
+}
+
+/**
+ * Calcula el conjunto efectivo de hashes de una impartición heredando del grupo:
+ * (groupHashes \ excludedHashes) ∪ extraHashes
+ */
+export function computeEffectiveRosterHashes(
+  groupHashes = [],
+  excludedHashes = [],
+  extraHashes = []
+) {
+  const excludedSet = new Set(Array.isArray(excludedHashes) ? excludedHashes : []);
+  const effective = new Set();
+
+  for (const h of Array.isArray(groupHashes) ? groupHashes : []) {
+    if (h && !excludedSet.has(h)) {
+      effective.add(h);
+    }
+  }
+  for (const h of Array.isArray(extraHashes) ? extraHashes : []) {
+    if (h) {
+      effective.add(h);
+    }
+  }
+  return Array.from(effective);
+}
+
+/**
+ * Compara una lista nueva de hashes frente a un conjunto actual para informar
+ * con precisión sin revelar identidades.
+ */
+export function diffRosterHashes(currentHashes = [], incomingHashes = []) {
+  const currentSet = new Set(Array.isArray(currentHashes) ? currentHashes : []);
+  const incomingSet = new Set(Array.isArray(incomingHashes) ? incomingHashes : []);
+
+  let alreadyPresentCount = 0;
+  let newCount = 0;
+  for (const h of incomingSet) {
+    if (currentSet.has(h)) alreadyPresentCount += 1;
+    else newCount += 1;
+  }
+
+  let existingNotInIncomingCount = 0;
+  for (const h of currentSet) {
+    if (!incomingSet.has(h)) existingNotInIncomingCount += 1;
+  }
+
+  return {
+    alreadyPresentCount,
+    newCount,
+    existingNotInIncomingCount,
+    incomingTotal: incomingSet.size,
+    currentTotal: currentSet.size
+  };
+}
+
+/**
  * Valida las respuestas numéricas y comentarios abiertos frente a la plantilla.
  */
 export function validateSurveyPayload(ratingsInput, openAnswersInput, template) {

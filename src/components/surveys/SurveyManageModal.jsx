@@ -23,6 +23,7 @@ import {
   extractStudentEmailsFromFile,
   buildStudentSurveyUrl
 } from '../../services/surveyService';
+import { getRosterSummary } from '../../services/rosterService';
 
 /**
  * Modal de gestión criptográfica de una instancia de encuesta de módulo:
@@ -49,6 +50,8 @@ export default function SurveyManageModal({
   }, [initialMode, instance]);
 
   const [tab, setTab] = useState(defaultTab);
+  const [openSource, setOpenSource] = useState('roster'); // 'roster' | 'manual'
+  const [rosterInfo, setRosterInfo] = useState({ loading: false, effectiveCount: 0, groupCount: 0, isCustomized: false });
   const [rawEmailsText, setRawEmailsText] = useState('');
   const [expirationDays, setExpirationDays] = useState(14);
   const [rehabEmail, setRehabEmail] = useState('');
@@ -78,6 +81,43 @@ export default function SurveyManageModal({
     }, 0);
     return () => clearTimeout(timer);
   }, [isOpen, instance, defaultTab]);
+
+  // Consultar el conteo efectivo del censo anual en Cloud EducaMadrid para apertura en 1 clic
+  useEffect(() => {
+    let active = true;
+    if (!isOpen || !instance?.iesId || !instance?.cursoAcademicoId || !instance?.imparticionId) {
+      return undefined;
+    }
+    const loadCount = async () => {
+      setRosterInfo((prev) => ({ ...prev, loading: true }));
+      try {
+        const res = await getRosterSummary({
+          iesId: instance.iesId,
+          cursoAcademicoId: instance.cursoAcademicoId,
+          groupIds: instance.grupoId ? [instance.grupoId] : [],
+          imparticionIds: [instance.imparticionId]
+        });
+        if (!active) return;
+        const impInfo = res.imparticiones?.[instance.imparticionId];
+        const eff = impInfo?.effectiveCount || 0;
+        setRosterInfo({
+          loading: false,
+          effectiveCount: eff,
+          groupCount: impInfo?.groupCount || 0,
+          isCustomized: Boolean(impInfo?.isCustomized)
+        });
+        setOpenSource(eff > 0 ? 'roster' : 'manual');
+      } catch {
+        if (!active) return;
+        setRosterInfo({ loading: false, effectiveCount: 0, groupCount: 0, isCustomized: false });
+        setOpenSource('manual');
+      }
+    };
+    loadCount();
+    return () => {
+      active = false;
+    };
+  }, [isOpen, instance?.iesId, instance?.cursoAcademicoId, instance?.grupoId, instance?.imparticionId]);
 
   const surveyUrl = liveInstance?.id ? buildStudentSurveyUrl(liveInstance.id) : '';
 
@@ -153,7 +193,15 @@ export default function SurveyManageModal({
 
   const handleOpenSurvey = async (e) => {
     e.preventDefault();
-    if (parsedEmails.validEmails.length === 0) {
+    const useRoster = openSource === 'roster';
+    if (useRoster && rosterInfo.effectiveCount === 0) {
+      setFeedback({
+        type: 'error',
+        text: 'El censo anual de este módulo tiene 0 alumnos. Cárgalo en Alumnado o cambia a "Listado manual".'
+      });
+      return;
+    }
+    if (!useRoster && parsedEmails.validEmails.length === 0) {
       setFeedback({
         type: 'error',
         text: 'Introduce o importa al menos un correo @educa.madrid.org válido.'
@@ -166,7 +214,8 @@ export default function SurveyManageModal({
     try {
       const res = await openSurveyInstance({
         instanciaId: liveInstance.id,
-        emails: parsedEmails.validEmails,
+        useRoster,
+        emails: useRoster ? null : parsedEmails.validEmails,
         expirationDays
       });
 
@@ -182,7 +231,9 @@ export default function SurveyManageModal({
       setTab('share');
       setFeedback({
         type: 'success',
-        text: `Encuesta abierta con ${res.count} hashes temporales. Los correos originales ya fueron descartados de memoria.`
+        text: useRoster
+          ? `Encuesta abierta en 1 clic con ${res.count} hashes encadenados desde el censo anual en Cloud EducaMadrid.`
+          : `Encuesta abierta con ${res.count} hashes temporales. Los correos originales ya fueron descartados de memoria.`
       });
       if (onUpdated) await onUpdated();
     } catch (err) {
@@ -227,10 +278,18 @@ export default function SurveyManageModal({
   const handleResetSurvey = async (e) => {
     e.preventDefault();
     if (!confirmResetChecked) return;
-    if (resetWithNewEmails && parsedEmails.validEmails.length === 0) {
+    const useRoster = resetWithNewEmails && openSource === 'roster';
+    if (resetWithNewEmails && !useRoster && parsedEmails.validEmails.length === 0) {
       setFeedback({
         type: 'error',
-        text: 'Pega o importa el nuevo listado de correos, o desmarca "Reabrir inmediatamente".'
+        text: 'Pega o importa el nuevo listado de correos, o selecciona el censo anual.'
+      });
+      return;
+    }
+    if (useRoster && rosterInfo.effectiveCount === 0) {
+      setFeedback({
+        type: 'error',
+        text: 'El censo anual de este módulo tiene 0 alumnos. Usa "Listado manual" o desmarca reabrir.'
       });
       return;
     }
@@ -240,7 +299,8 @@ export default function SurveyManageModal({
     try {
       const res = await resetSurveyInstance({
         instanciaId: liveInstance.id,
-        emails: resetWithNewEmails ? parsedEmails.validEmails : null,
+        useRoster,
+        emails: resetWithNewEmails && !useRoster ? parsedEmails.validEmails : null,
         expirationDays
       });
 
@@ -444,47 +504,102 @@ export default function SurveyManageModal({
             <div style={styles.privacyBanner}>
               <ShieldCheck size={18} color="#34d399" style={{ flexShrink: 0, marginTop: '2px' }} />
               <div style={{ fontSize: '0.8rem', lineHeight: '1.45', color: '#cbd5e1' }}>
-                <strong style={{ color: '#6ee7b7' }}>Carga efímera sin censo:</strong> pega los correos del módulo o selecciona tu exportado de Moodle (Excel/CSV). El servidor en Madrid los convierte en memoria en hashes <code>HMAC-SHA256</code> con sal aleatoria y descarta los correos al instante.
+                <strong style={{ color: '#6ee7b7' }}>Doble sal criptográfica (HMAC-SHA256):</strong> puedes abrir la encuesta en 1 clic usando el censo anual cifrado en <strong>Cloud EducaMadrid</strong> o pegar un listado manual efímero. Al cerrar, se destruye la sal y todos los hashes de votación.
               </div>
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-              <label style={styles.label}>Listado de correos del módulo (@educa.madrid.org)</label>
-              <div>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".xlsx,.xls,.ods,.csv"
-                  onChange={handleFileImport}
-                  style={{ display: 'none' }}
+            {/* Selector origen: Censo anual vs Listado manual */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.55rem' }}>
+              <button
+                type="button"
+                onClick={() => setOpenSource('roster')}
+                style={{
+                  ...styles.tabBtn,
+                  flexDirection: 'column',
+                  alignItems: 'flex-start',
+                  padding: '0.65rem 0.85rem',
+                  ...(openSource === 'roster' ? styles.tabBtnActive : {})
+                }}
+              >
+                <span style={{ fontWeight: '700' }}>Censo anual (Cloud EducaMadrid)</span>
+                <span style={{ fontSize: '0.74rem', opacity: 0.85, fontWeight: '400' }}>
+                  {rosterInfo.loading
+                    ? 'Consultando censo...'
+                    : rosterInfo.effectiveCount > 0
+                    ? `${rosterInfo.effectiveCount} alumnos listos (${rosterInfo.isCustomized ? 'ajustado en módulo' : 'heredado del grupo'})`
+                    : 'Sin alumnos cargados aún'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpenSource('manual')}
+                style={{
+                  ...styles.tabBtn,
+                  flexDirection: 'column',
+                  alignItems: 'flex-start',
+                  padding: '0.65rem 0.85rem',
+                  ...(openSource === 'manual' ? styles.tabBtnActive : {})
+                }}
+              >
+                <span style={{ fontWeight: '700' }}>Listado manual puntual</span>
+                <span style={{ fontSize: '0.74rem', opacity: 0.85, fontWeight: '400' }}>
+                  Pegar correos o importar Moodle solo para esta campaña
+                </span>
+              </button>
+            </div>
+
+            {openSource === 'manual' && (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                  <label style={styles.label}>Listado de correos del módulo (@educa.madrid.org)</label>
+                  <div>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".xlsx,.xls,.ods,.csv"
+                      onChange={handleFileImport}
+                      style={{ display: 'none' }}
+                    />
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => fileInputRef.current?.click()}
+                      style={{ padding: '0.35rem 0.75rem', fontSize: '0.78rem', gap: '6px' }}
+                    >
+                      <Upload size={14} /> Importar desde Moodle (Excel/CSV)
+                    </button>
+                  </div>
+                </div>
+
+                <textarea
+                  className="input-field"
+                  rows={6}
+                  placeholder="Pega aquí los correos del grupo (uno por línea, separados por comas o directamente copiados desde Moodle)..."
+                  value={rawEmailsText}
+                  onChange={(e) => setRawEmailsText(e.target.value)}
+                  style={{ fontFamily: 'monospace', fontSize: '0.82rem', resize: 'vertical' }}
                 />
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => fileInputRef.current?.click()}
-                  style={{ padding: '0.35rem 0.75rem', fontSize: '0.78rem', gap: '6px' }}
-                >
-                  <Upload size={14} /> Importar desde Moodle (Excel/CSV)
-                </button>
-              </div>
-            </div>
-
-            <textarea
-              className="input-field"
-              rows={6}
-              placeholder="Pega aquí los correos del grupo (uno por línea, separados por comas o directamente copiados desde Moodle)..."
-              value={rawEmailsText}
-              onChange={(e) => setRawEmailsText(e.target.value)}
-              style={{ fontFamily: 'monospace', fontSize: '0.82rem', resize: 'vertical' }}
-            />
+              </>
+            )}
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
               <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                Válidos: <strong style={{ color: '#34d399' }}>{parsedEmails.validEmails.length}</strong>
-                {parsedEmails.duplicateCount > 0 && ` · Duplicados ignorados: ${parsedEmails.duplicateCount}`}
-                {parsedEmails.staffSkippedCount > 0 && ` · Profesores omitidos: ${parsedEmails.staffSkippedCount}`}
-                {parsedEmails.invalidCount > 0 && (
-                  <span style={{ color: '#fbbf24' }}>{` · No válidos: ${parsedEmails.invalidCount}`}</span>
+                {openSource === 'roster' ? (
+                  <>
+                    Alumnos efectivos en censo:{' '}
+                    <strong style={{ color: rosterInfo.effectiveCount > 0 ? '#34d399' : '#fbbf24' }}>
+                      {rosterInfo.loading ? '...' : rosterInfo.effectiveCount}
+                    </strong>
+                  </>
+                ) : (
+                  <>
+                    Válidos: <strong style={{ color: '#34d399' }}>{parsedEmails.validEmails.length}</strong>
+                    {parsedEmails.duplicateCount > 0 && ` · Duplicados ignorados: ${parsedEmails.duplicateCount}`}
+                    {parsedEmails.staffSkippedCount > 0 && ` · Profesores omitidos: ${parsedEmails.staffSkippedCount}`}
+                    {parsedEmails.invalidCount > 0 && (
+                      <span style={{ color: '#fbbf24' }}>{` · No válidos: ${parsedEmails.invalidCount}`}</span>
+                    )}
+                  </>
                 )}
               </div>
 
@@ -507,11 +622,18 @@ export default function SurveyManageModal({
             <button
               type="submit"
               className="btn-primary"
-              disabled={busy || parsedEmails.validEmails.length === 0}
+              disabled={
+                busy ||
+                (openSource === 'roster'
+                  ? rosterInfo.loading || rosterInfo.effectiveCount === 0
+                  : parsedEmails.validEmails.length === 0)
+              }
               style={{ alignSelf: 'flex-end' }}
             >
               {busy
                 ? 'Generando hashes en Madrid...'
+                : openSource === 'roster'
+                ? `Abrir en 1 clic (${rosterInfo.effectiveCount} alumnos)`
                 : `Abrir encuesta (${parsedEmails.validEmails.length} alumnos)`}
             </button>
           </form>
@@ -685,10 +807,10 @@ export default function SurveyManageModal({
                 checked={resetWithNewEmails}
                 onChange={(e) => setResetWithNewEmails(e.target.checked)}
               />
-              Reabrir inmediatamente cargando un nuevo listado de correos
+              Reabrir inmediatamente ({openSource === 'roster' && rosterInfo.effectiveCount > 0 ? `usando censo anual: ${rosterInfo.effectiveCount} alumnos` : 'cargando listado manual'})
             </label>
 
-            {resetWithNewEmails && (
+            {resetWithNewEmails && openSource === 'manual' && (
               <>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                   <label style={styles.label}>Nuevo listado de correos (@educa.madrid.org)</label>
@@ -736,14 +858,21 @@ export default function SurveyManageModal({
             <button
               type="submit"
               className="btn-primary"
-              disabled={busy || !confirmResetChecked || (resetWithNewEmails && parsedEmails.validEmails.length === 0)}
+              disabled={
+                busy ||
+                !confirmResetChecked ||
+                (resetWithNewEmails &&
+                  (openSource === 'roster'
+                    ? rosterInfo.effectiveCount === 0
+                    : parsedEmails.validEmails.length === 0))
+              }
               style={{ alignSelf: 'flex-end', background: '#dc2626', gap: '6px' }}
             >
               <RotateCcw size={16} />
               {busy
                 ? 'Reiniciando...'
                 : resetWithNewEmails
-                ? `Borrar y reabrir (${parsedEmails.validEmails.length} alumnos)`
+                ? `Borrar y reabrir (${openSource === 'roster' ? rosterInfo.effectiveCount : parsedEmails.validEmails.length} alumnos)`
                 : 'Borrar respuestas y dejar pendiente'}
             </button>
           </form>

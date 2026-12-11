@@ -17,14 +17,22 @@ const callFn = async (name, payload = {}) => {
 
 // --- Operaciones de gestión docente / departamento ---
 
-export const openSurveyInstance = ({ instanciaId, emails, expirationDays = 14 }) =>
-  callFn('openSurveyInstance', { instanciaId, emails, expirationDays });
+export const openSurveyInstance = ({
+  instanciaId,
+  emails = null,
+  useRoster = false,
+  expirationDays = 14
+}) => callFn('openSurveyInstance', { instanciaId, emails, useRoster, expirationDays });
 
 export const rehabilitateSurveyEmail = ({ instanciaId, email, addIfMissing = false }) =>
   callFn('rehabilitateSurveyEmail', { instanciaId, email, addIfMissing });
 
-export const resetSurveyInstance = ({ instanciaId, emails = null, expirationDays = 14 }) =>
-  callFn('resetSurveyInstance', { instanciaId, emails, expirationDays });
+export const resetSurveyInstance = ({
+  instanciaId,
+  emails = null,
+  useRoster = false,
+  expirationDays = 14
+}) => callFn('resetSurveyInstance', { instanciaId, emails, useRoster, expirationDays });
 
 export const closeAndPurgeSurveyInstance = ({ instanciaId }) =>
   callFn('closeAndPurgeSurveyInstance', { instanciaId });

@@ -2,16 +2,49 @@
 
 ---
 
-## Sesión Activa (10/12/2026 — Trabajo / IES) — Secretos del Censo en Secret Manager y Despliegue de Diagnóstico WebDAV
+## Sesión Activa (11/12/2026 — Casa) — Fase 4 Completada y Desplegada: Censo Anual Cifrado en Cloud EducaMadrid + Encuestas 1-Clic
+
+### Qué se ha hecho y desplegado hoy
+1. **Verificación 6/6 en producción (Madrid → Cloud EducaMadrid):**
+   - Detectado que Nextcloud en `cloud.educa.madrid.org/public.php/webdav/` exige la cabecera `X-Requested-With: XMLHttpRequest`.
+   - Activada la contraseña en el enlace público definitivo (confirmado `401 Unauthorized` sin clave y `303` en web) y confirmados los 6 pasos (`propfind 207`, `put 201 + ETag`, `getAndDecrypt 200 AES-256-GCM`, `etagConflict412 412`, `etagMatch 204`, `cleanupDelete 204`) desde `europe-southwest1` (Madrid).
+2. **Backend del censo anual cifrado/hasheado y 2 sales encadenadas:**
+   - Creado adaptador desacoplado [functions/cloudEducaStorage.js](file:///d:/curro/web/edutrack/functions/cloudEducaStorage.js) (WebDAV sobre Cloud EducaMadrid, cifrado `AES-256-GCM`, validación estricta de rutas, reintento automático ante `412 Precondition Failed`).
+   - Ampliado [functions/surveyCrypto.js](file:///d:/curro/web/edutrack/functions/surveyCrypto.js) con doble sal encadenada (`H_grupo = HMAC-SHA256(sal_grupo + pepper, email)` → `H_voto = HMAC-SHA256(sal_instancia, H_grupo + ":" + campaignGroupId)`), herencia efectiva y diff de listas.
+   - Implementadas en [functions/index.js](file:///d:/curro/web/edutrack/functions/index.js): `getRosterSummary`, `manageGroupRoster` (`replace_list`, `add_one`, `remove_one`), `manageImparticionRoster` (`add_one`, `remove_one`, `merge_list`, `replace_list`, `reset_inherit`) y `purgeAcademicYearRoster`.
+   - Actualizadas `openSurveyInstance`, `resetSurveyInstance`, `rehabilitateSurveyEmail`, `verifySurveyAccess` y `submitAnonymousSurvey` para abrir en 1 clic desde el censo anual (manteniendo compatibilidad con listado manual puntual).
+   - Movida `autoPurgeExpiredSurveys` a `europe-west1` (UE, horario `Europe/Madrid`) porque Cloud Scheduler no está disponible en `europe-southwest1`.
+   - Retiradas las funciones temporales `testCloudEducaWebDav` y `testEducaMadridSmtp` (y `window.testCloudEducaWebDav` en [src/config/firebase.js](file:///d:/curro/web/edutrack/src/config/firebase.js)).
+3. **Frontend ciego sin PII y blindaje Firestore:**
+   - Creado [src/services/rosterService.js](file:///d:/curro/web/edutrack/src/services/rosterService.js) y actualizado [src/services/surveyService.js](file:///d:/curro/web/edutrack/src/services/surveyService.js).
+   - Sustituida por completo [src/views/profesor/StudentsRoster.jsx](file:///d:/curro/web/edutrack/src/views/profesor/StudentsRoster.jsx) por la vista ciega del censo anual (solo contadores, Casos de Uso 1 y 2 completos, herencia viva Grupo → Impartición, informe de diferencias y purga anual).
+   - Adaptada [src/components/surveys/SurveyManageModal.jsx](file:///d:/curro/web/edutrack/src/components/surveys/SurveyManageModal.jsx) para apertura/reinicio en 1 clic desde Cloud EducaMadrid.
+   - Actualizado el aviso Art. 13 RGPD en [src/components/surveys/PrivacyCryptoModal.jsx](file:///d:/curro/web/edutrack/src/components/surveys/PrivacyCryptoModal.jsx).
+   - Bloqueadas por completo las colecciones legacy en claro (`ies_grupos_alumnos`, `ies_grupos_censo`, `ies_imparticion_alumnos`) en [firestore.rules](file:///d:/curro/web/edutrack/firestore.rules).
+4. **Verificaciones y despliegue:**
+   - `npm --prefix functions test`: **11/11** tests pasando (incluidos tests de cifrado GCM, encadenamiento de 2 sales y concurrencia WebDAV 412 en [functions/cloudEducaStorage.test.js](file:///d:/curro/web/edutrack/functions/cloudEducaStorage.test.js)).
+   - ESLint: 0 errores, 0 warnings; `npm run build` correcto.
+   - **Desplegado en `edutrack-803e0`**: `firestore:rules`, todas las Cloud Functions (13 en `europe-southwest1` + `autoPurgeExpiredSurveys` en `europe-west1`) y Hosting (`https://edutrack-803e0.web.app`).
+
+### Próximo paso inmediato al retomar
+1. **Pruebas E2E completas** (en `https://edutrack-803e0.web.app` o en local con `npm run dev`):
+   - **Alumnado (Jefe de Dpto.):** cargar/sustituir lista de un grupo, añadir 1 (comprobar detección de duplicado), quitar 1 y comprobar que en Cloud EducaMadrid el archivo `.enc.json` es totalmente ilegible (AES-256-GCM) y que en Firestore hay 0 datos del censo.
+   - **Alumnado (Profesor / Imparticiones):** comprobar herencia viva del grupo, *Pasar lista* en modo *Añadir faltantes* (comprobar informe de `ya estaban`, `añadidos` y `no presentes en la lista`) y modo *Sustituir*, *Añadir 1*, *Quitar 1* y *Heredar grupo*.
+   - **Encuestas:** abrir instancia en **1 clic** desde el censo anual, escanear QR / abrir `/encuestas/:id`, votar con cuenta de pruebas, probar bloqueo de duplicado, probar *Rehabilitar*, *Rehacer* y *Cerrar y purgar* (verificando que `encuesta_secretos` y `encuesta_hashes` quedan vacíos).
+2. **Antes de pasar a producción con alumnado real:** vaciar `TEMP_TEST_STUDENT_EMAILS` en `src/config/surveysConfig.js` y `functions/surveyCrypto.js` (y borrar en Firestore Console cualquier documento antiguo de `ies_grupos_alumnos` / `ies_imparticion_alumnos` si quedara alguno de pruebas previas).
+
+---
+
+## Sesión Anterior (10/12/2026 — Trabajo / IES) — Secretos del Censo en Secret Manager y Despliegue de Diagnóstico WebDAV
 
 ### Qué se ha hecho hoy
 1. **Confirmada la arquitectura de Censo Anual Cifrado/Hasheado en Cloud EducaMadrid.**
 2. **Carpeta definitiva en Cloud EducaMadrid creada y protegida:**
    - Borrada la carpeta temporal `EduTrackTest`.
-   - Creada nueva carpeta con enlace público `https://cloud.educa.madrid.org/s/eKid49trD5cSp27` (subida/edición habilitadas + protegida con contraseña fuerte).
+   - Creada nueva carpeta con enlace público protegido con contraseña fuerte (token y contraseña almacenados únicamente en Firebase Secret Manager).
 3. **Los 4 secretos ya están creados en Firebase Secret Manager (`edutrack-803e0`):**
    - `CLOUD_EDUCA_WEBDAV_PASSWORD` (`versions/2`, introducida directamente por el usuario desde terminal).
-   - `CLOUD_EDUCA_WEBDAV_TOKEN` (`versions/1`, `eKid49trD5cSp27`).
+   - `CLOUD_EDUCA_WEBDAV_TOKEN` (`versions/1`, token guardado únicamente en Secret Manager).
    - `CENSO_HMAC_PEPPER` (`versions/1`, 256 bits aleatorios).
    - `CENSO_AES_KEY` (`versions/1`, 256 bits aleatorios para `AES-256-GCM`).
 4. **Función temporal de diagnóstico desplegada en `europe-southwest1` (Madrid):**
