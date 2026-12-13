@@ -10,7 +10,11 @@ import {
   verifyPasswordResetCode,
   confirmPasswordReset
 } from 'firebase/auth';
-import { doc, getDoc, collection, query, where, getDocs, limit } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
+import {
+  checkTeacherLoginAccess,
+  verifyDepartmentPassphraseForLogin
+} from '../../services/authService';
 
 export default function Login() {
   const [authMode, setAuthMode] = useState('magic_link'); // 'magic_link' (default) | 'password' | 'reset_password' | 'set_new_password'
@@ -27,6 +31,10 @@ export default function Login() {
   const [needsEmailConfirmation, setNeedsEmailConfirmation] = useState(false);
   const [verifyingLink, setVerifyingLink] = useState(false);
   const [error, setError] = useState(null);
+  const [unregisteredNoticeEmail, setUnregisteredNoticeEmail] = useState('');
+  const [showNewTeacherForm, setShowNewTeacherForm] = useState(false);
+  const [deptPassphrase, setDeptPassphrase] = useState('');
+  const [passphraseError, setPassphraseError] = useState(null);
   const [loading, setLoading] = useState(false);
   
   const authAttemptedRef = useRef(false);
@@ -137,23 +145,14 @@ export default function Login() {
         return;
       }
 
-      // Redirección según perfil existente (profesor/staff vs alumno)
+      // Redirección según perfil docente existente
       const docRef = doc(db, 'usuarios', result.user.uid);
       const docSnap = await getDoc(docRef);
-      
+
       if (docSnap.exists()) {
         navigate('/home');
       } else {
-        // Comprobar si pertenece a algún listado de alumnos para redirigirlo a /encuestas
-        const [stGroupSnap, stExtraSnap] = await Promise.all([
-          getDocs(query(collection(db, 'ies_grupos_alumnos'), where('email', '==', cleanEmail), limit(1))),
-          getDocs(query(collection(db, 'ies_imparticion_alumnos'), where('extraEmails', 'array-contains', cleanEmail), limit(1)))
-        ]);
-        if (!stGroupSnap.empty || !stExtraSnap.empty) {
-          navigate('/encuestas');
-        } else {
-          navigate('/register');
-        }
+        navigate('/register');
       }
     } catch (err) {
       console.error("Error al validar enlace:", err);
@@ -167,10 +166,24 @@ export default function Login() {
     }
   };
 
+  // Helper común para enviar Enlace Mágico tras superar la verificación docente
+  const dispatchMagicLink = async (cleanEmail) => {
+    const actionCodeSettings = {
+      url: window.location.origin + '/login',
+      handleCodeInApp: true,
+    };
+    await sendSignInLinkToEmail(auth, cleanEmail, actionCodeSettings);
+    window.localStorage.setItem('emailForSignIn', cleanEmail);
+    setSentToEmail(cleanEmail);
+    setUnregisteredNoticeEmail('');
+    setEmailSent(true);
+  };
+
   // MODO 1: Enviar Enlace Mágico por Correo (Por defecto)
   const handleSendMagicLink = async (e) => {
     e.preventDefault();
     setError(null);
+    setUnregisteredNoticeEmail('');
     setLoading(true);
 
     const { email: cleanEmail, error: formatErr } = formatEducaEmail(userInput);
@@ -180,19 +193,55 @@ export default function Login() {
       return;
     }
 
-    const actionCodeSettings = {
-      url: window.location.origin + '/login',
-      handleCodeInApp: true,
-    };
-
     try {
-      await sendSignInLinkToEmail(auth, cleanEmail, actionCodeSettings);
-      window.localStorage.setItem('emailForSignIn', cleanEmail);
-      setSentToEmail(cleanEmail);
-      setEmailSent(true);
+      const check = await checkTeacherLoginAccess(cleanEmail);
+      if (!check?.isRegistered) {
+        setUnregisteredNoticeEmail(cleanEmail);
+        return;
+      }
+
+      await dispatchMagicLink(cleanEmail);
     } catch (err) {
       console.error("Error enviando enlace:", err);
       setError(`Error al enviar el correo: ${err.message || 'Inténtalo de nuevo en unos minutos.'}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Confirmación con palabra de paso de departamento para profesorado nuevo
+  const handleConfirmNewTeacherMagicLink = async (e) => {
+    if (e?.preventDefault) e.preventDefault();
+    if (!unregisteredNoticeEmail) return;
+    setError(null);
+    setPassphraseError(null);
+
+    const cleanPass = deptPassphrase.trim();
+    if (cleanPass.length < 6) {
+      setPassphraseError('Introduce la palabra de paso de tu departamento (mín. 6 caracteres).');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const check = await verifyDepartmentPassphraseForLogin({
+        email: unregisteredNoticeEmail,
+        passphrase: cleanPass
+      });
+      if (!check?.valid) {
+        setPassphraseError(
+          'Palabra de paso incorrecta o altas pausadas. Pídesela a tu Jefe de Departamento.'
+        );
+        return;
+      }
+
+      window.sessionStorage.setItem('edutrack_dept_passphrase', cleanPass);
+      setDeptPassphrase('');
+      setShowNewTeacherForm(false);
+      await dispatchMagicLink(unregisteredNoticeEmail);
+    } catch (err) {
+      console.error("Error validando palabra de paso:", err);
+      setPassphraseError(err.message || 'No se pudo validar la palabra de paso. Inténtalo de nuevo.');
     } finally {
       setLoading(false);
     }
@@ -248,6 +297,7 @@ export default function Login() {
   const handleSendResetPassword = async (e) => {
     e.preventDefault();
     setError(null);
+    setUnregisteredNoticeEmail('');
     setLoading(true);
 
     const { email: cleanEmail, error: formatErr } = formatEducaEmail(userInput);
@@ -263,6 +313,12 @@ export default function Login() {
     };
 
     try {
+      const check = await checkTeacherLoginAccess(cleanEmail);
+      if (!check?.isRegistered) {
+        setUnregisteredNoticeEmail(cleanEmail);
+        return;
+      }
+
       await sendPasswordResetEmail(auth, cleanEmail, actionCodeSettings);
       setSentToEmail(cleanEmail);
       setResetEmailSent(true);
@@ -599,8 +655,26 @@ export default function Login() {
       <div className="glass-panel animate-fade-in" style={styles.card}>
         <div style={styles.header}>
           <h1 style={styles.title}>EduTrack</h1>
-          <p style={styles.subtitle}>Gestión Académica Inteligente</p>
+          <p style={styles.subtitle}>Acceso exclusivo Profesorado y Jefatura</p>
         </div>
+
+        {/* Acceso destacado para alumnado (evita que entren por el login docente) */}
+        <Link
+          to="/encuestas"
+          style={styles.studentPortalBanner}
+        >
+          <div style={{ textAlign: 'left' }}>
+            <div style={{ fontSize: '0.84rem', fontWeight: '700', color: '#fdba74' }}>
+              ¿Eres alumno/a y vienes a hacer una encuesta?
+            </div>
+            <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
+              Entra aquí con tu código · Sin correo ni contraseña
+            </div>
+          </div>
+          <span style={{ fontSize: '0.9rem', fontWeight: '700', color: '#fb923c', whiteSpace: 'nowrap' }}>
+            Ir →
+          </span>
+        </Link>
 
         {/* Pestañas de modo de acceso: Enlace por Correo (1º y defecto) | Contraseña (2º) */}
         <div style={styles.tabContainer}>
@@ -612,7 +686,7 @@ export default function Login() {
               color: authMode === 'magic_link' ? 'var(--accent-primary)' : 'var(--text-secondary)',
               fontWeight: authMode === 'magic_link' ? '600' : '400'
             }}
-            onClick={() => { setAuthMode('magic_link'); setError(null); }}
+            onClick={() => { setAuthMode('magic_link'); setError(null); setUnregisteredNoticeEmail(''); }}
           >
             Enlace por Correo
           </button>
@@ -624,7 +698,7 @@ export default function Login() {
               color: authMode === 'password' ? 'var(--accent-primary)' : 'var(--text-secondary)',
               fontWeight: authMode === 'password' ? '600' : '400'
             }}
-            onClick={() => { setAuthMode('password'); setError(null); }}
+            onClick={() => { setAuthMode('password'); setError(null); setUnregisteredNoticeEmail(''); }}
           >
             Contraseña
           </button>
@@ -632,6 +706,103 @@ export default function Login() {
 
         <div style={{ width: '100%' }} className="animate-fade-in">
           {error && <div style={styles.error}>{error}</div>}
+
+          {unregisteredNoticeEmail && (
+            <div style={styles.unregisteredBox}>
+              <div style={{ fontWeight: '700', color: '#fde68a', marginBottom: '0.35rem', fontSize: '0.88rem' }}>
+                Portal únicamente para profesorado y jefatura
+              </div>
+              <p style={{ fontSize: '0.82rem', color: '#e2e8f0', lineHeight: '1.45', marginBottom: '0.75rem' }}>
+                <strong>{unregisteredNoticeEmail}</strong> no figura como docente registrado y <strong>no se ha enviado ningún correo</strong>. Si eres alumno/a, entra al portal de encuestas con el código de clase.
+              </p>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                <Link
+                  to="/encuestas"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: '0.55rem 0.9rem',
+                    borderRadius: '8px',
+                    background: 'linear-gradient(135deg, #f97316, #ea580c)',
+                    color: '#fff',
+                    fontSize: '0.83rem',
+                    fontWeight: '700',
+                    textDecoration: 'none'
+                  }}
+                >
+                  Ir al Portal de Encuestas (Alumnado) →
+                </Link>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => {
+                    setShowNewTeacherForm((v) => !v);
+                    setPassphraseError(null);
+                  }}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: '#a5b4fc',
+                    fontSize: '0.78rem',
+                    cursor: 'pointer',
+                    textDecoration: 'underline',
+                    padding: '0.25rem'
+                  }}
+                >
+                  {showNewTeacherForm
+                    ? 'Ocultar alta con palabra de paso'
+                    : 'Soy profesor/a nuevo/a · Introducir palabra de paso del departamento'}
+                </button>
+
+                {showNewTeacherForm && (
+                  <form
+                    onSubmit={handleConfirmNewTeacherMagicLink}
+                    style={{
+                      marginTop: '0.35rem',
+                      paddingTop: '0.65rem',
+                      borderTop: '1px solid rgba(255,255,255,0.1)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.55rem'
+                    }}
+                  >
+                    <label style={{ fontSize: '0.78rem', fontWeight: '600', color: '#e2e8f0' }}>
+                      Palabra de paso del departamento
+                    </label>
+                    <input
+                      type="password"
+                      className="input-field"
+                      placeholder="Facilitada por tu Jefe de Departamento"
+                      value={deptPassphrase}
+                      onChange={(e) => {
+                        setDeptPassphrase(e.target.value);
+                        setPassphraseError(null);
+                      }}
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      required
+                      style={{ width: '100%', padding: '0.65rem 0.8rem', fontSize: '0.88rem' }}
+                    />
+                    {passphraseError && (
+                      <div style={{ fontSize: '0.78rem', color: '#fca5a5', lineHeight: '1.4' }}>
+                        {passphraseError}
+                      </div>
+                    )}
+                    <button
+                      type="submit"
+                      className="btn-primary"
+                      disabled={loading}
+                      style={{ width: '100%', padding: '0.65rem', fontSize: '0.85rem' }}
+                    >
+                      {loading ? 'Validando...' : 'Validar palabra y enviar enlace de alta'}
+                    </button>
+                  </form>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* MODO 1: ENLACE MÁGICO POR CORREO (PREDETERMINADO) */}
           {authMode === 'magic_link' && (
@@ -647,7 +818,10 @@ export default function Login() {
                   className="input-field" 
                   placeholder="tu_usuario o tu_usuario@educa.madrid.org"
                   value={userInput}
-                  onChange={(e) => setUserInput(e.target.value)}
+                  onChange={(e) => { setUserInput(e.target.value); setUnregisteredNoticeEmail(''); }}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   required
                   autoFocus
                   style={{ width: '100%', padding: '0.85rem' }}
@@ -688,7 +862,10 @@ export default function Login() {
                   className="input-field" 
                   placeholder="tu_usuario o tu_usuario@educa.madrid.org"
                   value={userInput}
-                  onChange={(e) => setUserInput(e.target.value)}
+                  onChange={(e) => { setUserInput(e.target.value); setUnregisteredNoticeEmail(''); }}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   required
                   autoFocus
                   style={{ width: '100%', padding: '0.85rem' }}
@@ -745,7 +922,10 @@ export default function Login() {
                   className="input-field" 
                   placeholder="tu_usuario o tu_usuario@educa.madrid.org"
                   value={userInput}
-                  onChange={(e) => setUserInput(e.target.value)}
+                  onChange={(e) => { setUserInput(e.target.value); setUnregisteredNoticeEmail(''); }}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   required
                   autoFocus
                   style={{ width: '100%', padding: '0.85rem' }}
@@ -771,29 +951,10 @@ export default function Login() {
             </form>
           )}
 
-          <div style={{ marginTop: '1.5rem', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-            <span style={{ fontSize: '0.82rem', color: 'var(--accent-primary)', fontWeight: '600' }}>
-              Válido exclusivamente para cuentas @educa.madrid.org
+          <div style={{ marginTop: '1.25rem', textAlign: 'center' }}>
+            <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+              Acceso docente restringido a cuentas <strong style={{ color: 'var(--accent-primary)' }}>@educa.madrid.org</strong>
             </span>
-            <Link
-              to="/encuestas"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '6px',
-                padding: '0.6rem 1rem',
-                borderRadius: '10px',
-                background: 'rgba(249, 115, 22, 0.12)',
-                border: '1px solid rgba(249, 115, 22, 0.3)',
-                color: '#fb923c',
-                fontSize: '0.85rem',
-                fontWeight: '600',
-                textDecoration: 'none'
-              }}
-            >
-              ¿Eres alumno? Acceder a Encuestas de Calidad →
-            </Link>
           </div>
         </div>
       </div>
@@ -803,11 +964,49 @@ export default function Login() {
 
 const styles = {
   container: {
-    display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', padding: '1rem',
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    height: '100%',
+    minHeight: 0,
+    flex: 1,
+    overflowY: 'auto',
+    overflowX: 'hidden',
+    WebkitOverflowScrolling: 'touch',
+    padding: '1rem',
     background: 'radial-gradient(circle at top left, var(--surface-hover), var(--bg-color))'
   },
   card: {
-    width: '100%', maxWidth: '440px', padding: '2.5rem 2rem', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1.2rem'
+    width: '100%',
+    maxWidth: '440px',
+    margin: 'auto',
+    padding: 'clamp(1.5rem, 4vw, 2.5rem) clamp(1.25rem, 4vw, 2rem)',
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    gap: '1.15rem'
+  },
+  studentPortalBanner: {
+    width: '100%',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '0.75rem',
+    padding: '0.75rem 0.95rem',
+    borderRadius: '12px',
+    background: 'rgba(249, 115, 22, 0.12)',
+    border: '1px solid rgba(249, 115, 22, 0.35)',
+    textDecoration: 'none',
+    transition: 'border-color 0.2s, background 0.2s'
+  },
+  unregisteredBox: {
+    width: '100%',
+    padding: '0.9rem 1rem',
+    borderRadius: '12px',
+    background: 'rgba(245, 158, 11, 0.1)',
+    border: '1px solid rgba(245, 158, 11, 0.38)',
+    marginBottom: '1.1rem',
+    textAlign: 'left'
   },
   header: { textAlign: 'center', marginBottom: '0.2rem' },
   title: {

@@ -2,7 +2,37 @@
 
 ---
 
-## Sesión Activa (11/12/2026 — Trabajo / IES) — Pruebas E2E del Censo Anual (Jefatura + Profesor) y Pulido UX de Modales
+## Sesión Activa (13/12/2026 — Casa) — Pruebas Móvil/PC de Encuestas, Métricas `0/N + %` y Palabra de Paso de Departamento
+
+### Qué se ha implementado, probado y desplegado hoy
+1. **Scroll y responsive móvil en encuestas y acceso ([StudentSurveys.jsx](file:///d:/curro/web/edutrack/src/views/student/StudentSurveys.jsx), [index.css](file:///d:/curro/web/edutrack/src/styles/index.css), [Login.jsx](file:///d:/curro/web/edutrack/src/views/auth/Login.jsx), [Register.jsx](file:///d:/curro/web/edutrack/src/views/auth/Register.jsx)):**
+   - Corregido el bloqueo de scroll en Chrome Android añadiendo `.app-container { flex: 1; min-height: 0; height: 100%; display: flex; flex-direction: column; }`, `height: 100dvh` en `body`/`#root` y `minHeight: 0; overflowY: auto` en las vistas públicas.
+   - Ajustados paddings fluidos y botones `1–6` (`minmax(0, 1fr)`) + `autoCapitalize="none"` en los inputs de usuario/código.
+   - **Verificado en vivo en Chrome Android** con escaneo de QR y encuesta completa.
+2. **Participación `0/N` y `%` en las tarjetas de módulos ([ProfessorSurveys.jsx](file:///d:/curro/web/edutrack/src/views/profesor/ProfessorSurveys.jsx)):**
+   - Consulta `getRosterSummary` para obtener `N` (`effectiveCount`, heredado o personalizado) cuando la instancia aún no tiene `totalAlumnosSnapshot`.
+   - Muestra `Part.` (`votos/N`) y el campo `%` en cada tarjeta de campaña, y la **participación media entre campañas** en `FINAL (Media)`.
+3. **Protección de `/login` y Palabra de Paso de Departamento ([functions/index.js](file:///d:/curro/web/edutrack/functions/index.js), [authService.js](file:///d:/curro/web/edutrack/src/services/authService.js), [DepartmentPassphraseCard.jsx](file:///d:/curro/web/edutrack/src/components/management/DepartmentPassphraseCard.jsx), [Users.jsx](file:///d:/curro/web/edutrack/src/views/management/Users.jsx), [firestore.rules](file:///d:/curro/web/edutrack/firestore.rules)):**
+   - Banner naranja destacado en `/login` para alumnado (*«¿Eres alumno/a y vienes a hacer una encuesta?»* → `/encuestas`).
+   - `checkTeacherLoginAccess`: comprueba en servidor si el correo ya existe en `usuarios` antes de disparar Magic Link o reset de contraseña (bloquea al alumnado sin enviar correo ni crear cuenta en Firebase Auth).
+   - **Palabra de paso por departamento** (colección `ies_departamento_accesos`, denegada 100 % al cliente en `firestore.rules`, `HMAC-SHA256` con sal aleatoria de 256 bits por departamento):
+     - Gestionable **exclusivamente por cada `jefe_departamento`** sobre su propio departamento desde **Usuarios / Profesorado** (`getDepartmentPassphraseStatus`, `manageDepartmentPassphrase`: crear/cambiar y pausar/reactivar altas).
+     - En `/login` (`verifyDepartmentPassphraseForLogin`): profesorado nuevo solo puede recibir el Magic Link si introduce una palabra de paso activa válida.
+     - En `/register` (`completeTeacherRegistrationWithPassphrase`): alta directa automática con rol **`profesor`** en el IES y departamento vinculados a la palabra de paso (sin aprobación manual ni riesgo de elegir departamento equivocado; se mantiene flujo manual discreto solo para solicitar roles de Jefatura).
+   - Limpiada la consulta legacy a `ies_grupos_alumnos` en `Login.jsx`.
+4. **Desplegado todo en producción (`https://edutrack-803e0.web.app`):** `firestore:rules`, las 5 nuevas Cloud Functions (`checkTeacherLoginAccess`, `getDepartmentPassphraseStatus`, `manageDepartmentPassphrase`, `verifyDepartmentPassphraseForLogin`, `completeTeacherRegistrationWithPassphrase`) y `hosting`.
+
+### Próximo paso inmediato al retomar mañana
+1. **Limpiar pruebas de `PROG · DAW1` y cargar alumnado real de `DAW2`:**
+   - En **Jefatura → Alumnado → `DAW1`**: quitar `t1`, `t2`, `t3` (o sustituir por lista real de `DAW1`) y cerrar/purgar o rehacer la instancia de prueba de `PROG · DAW1`.
+   - Cargar el alumnado real de `DAW2` en Cloud EducaMadrid y pasar la encuesta real en clase.
+2. **Atender cualquier ajuste o bug que salga en la prueba real con `DAW2`:**
+   - Valorar añadir actualización en tiempo real (`onSnapshot` sobre `encuesta_instancias` o botón *Actualizar*) en `ProfessorSurveys.jsx` / `DepartmentSurveys.jsx` para ver subir el contador de participación `votos/N` y `%` en directo sin recargar la página.
+3. **Antes de pasar a producción definitiva con todo el alumnado:** vaciar `TEMP_TEST_STUDENT_EMAILS` en `src/config/surveysConfig.js` y `functions/surveyCrypto.js`.
+
+---
+
+## Sesión Anterior (11/12/2026 — Trabajo / IES) — Pruebas E2E del Censo Anual (Jefatura + Profesor) y Pulido UX de Modales
 
 ### Qué se ha probado y ajustado hoy
 1. **Casos de Uso 1 y 2 del Censo Anual verificados en vivo contra Cloud EducaMadrid:**

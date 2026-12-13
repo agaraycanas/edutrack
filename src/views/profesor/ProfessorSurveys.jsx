@@ -36,6 +36,13 @@ import {
 } from '../../utils/surveyMetrics';
 import SurveyManageModal from '../../components/surveys/SurveyManageModal';
 import { PrivacyCryptoFooter } from '../../components/surveys/PrivacyCryptoModal';
+import { getRosterSummary } from '../../services/rosterService';
+
+const formatCountValue = (val) => {
+  if (val === null || val === undefined || Number.isNaN(val)) return '0';
+  const rounded = Math.round(Number(val) * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace('.', ',');
+};
 
 const TrendBadge = ({ delta }) => {
   const info = formatDelta(delta);
@@ -73,6 +80,7 @@ export default function ProfessorSurveys() {
   const [responses, setResponses] = useState([]);
   const [privateComments, setPrivateComments] = useState([]);
   const [staffEmailsSet, setStaffEmailsSet] = useState(new Set());
+  const [rosterCountsByImp, setRosterCountsByImp] = useState({});
 
   const [selectedView, setSelectedView] = useState('FINAL'); // 'FINAL' | campanaId
   const [selectedImpId, setSelectedImpId] = useState('');
@@ -171,6 +179,28 @@ export default function ProfessorSurveys() {
         prev && assigns.some((a) => a.id === prev) ? prev : assigns[0]?.id || ''
       );
 
+      // Cargar en paralelo el total efectivo del censo anual (heredado o personalizado)
+      if (assigns.length > 0) {
+        getRosterSummary({
+          iesId: activeIesId,
+          cursoAcademicoId: selectedYearId,
+          imparticionIds: assigns.map((a) => a.id)
+        })
+          .then((res) => {
+            const counts = {};
+            const impMap = res?.imparticiones || {};
+            Object.entries(impMap).forEach(([impId, info]) => {
+              counts[impId] = Number(info?.effectiveCount) || 0;
+            });
+            setRosterCountsByImp(counts);
+          })
+          .catch((err) => {
+            console.warn('No se pudo cargar el conteo del censo anual:', err?.message || err);
+          });
+      } else {
+        setRosterCountsByImp({});
+      }
+
       const insts = instSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
       setInstances(insts);
       setResponses(respSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
@@ -219,10 +249,12 @@ export default function ProfessorSurveys() {
       const impInsts = instances.filter((i) => i.imparticionId === assign.id);
       const perCampaign = {};
 
+      const rosterN = rosterCountsByImp[assign.id] || 0;
+
       campaigns.forEach((camp, idx) => {
         const inst = impInsts.find((i) => i.campanaId === camp.id);
         const campResps = inst ? responses.filter((r) => r.instanciaId === inst.id) : [];
-        const totalAlu = inst?.totalAlumnosSnapshot || 0;
+        const totalAlu = inst?.totalAlumnosSnapshot > 0 ? inst.totalAlumnosSnapshot : rosterN;
         const m = computeResponsesMetrics(campResps, template, totalAlu);
 
         // Tendencia respecto a campaña anterior con datos
@@ -284,11 +316,31 @@ export default function ProfessorSurveys() {
       const finalNotaPr =
         validPr.length > 0 ? validPr.reduce((a, b) => a + b, 0) / validPr.length : null;
 
-      const partVals = withData
+      const partSource =
+        withData.length > 0
+          ? withData
+          : campaigns
+              .map((c) => perCampaign[c.id])
+              .filter((m) => m && m.totalAlumnos > 0);
+
+      const avgParticipantes =
+        partSource.length > 0
+          ? partSource.reduce((acc, m) => acc + m.participantes, 0) / partSource.length
+          : 0;
+      const avgTotalAlumnos =
+        partSource.length > 0
+          ? partSource.reduce((acc, m) => acc + m.totalAlumnos, 0) / partSource.length
+          : rosterN;
+
+      const partVals = partSource
         .map((m) => m.participacion)
         .filter((v) => v !== null && v !== undefined);
       const finalPart =
-        partVals.length > 0 ? partVals.reduce((a, b) => a + b, 0) / partVals.length : null;
+        partVals.length > 0
+          ? partVals.reduce((a, b) => a + b, 0) / partVals.length
+          : avgTotalAlumnos > 0
+          ? 0
+          : null;
 
       // Tendencia en FINAL = última eval con datos vs penúltima
       let finalNotaTrend = null;
@@ -310,7 +362,9 @@ export default function ProfessorSurveys() {
       result[assign.id] = {
         FINAL: {
           participantes: withData.reduce((acc, m) => acc + m.participantes, 0),
-          totalAlumnos: withData[withData.length - 1]?.totalAlumnos || 0,
+          avgParticipantes,
+          avgTotalAlumnos,
+          totalAlumnos: avgTotalAlumnos,
           participacion: finalPart,
           itemScores: finalItemScores,
           nota: finalNota,
@@ -325,7 +379,7 @@ export default function ProfessorSurveys() {
     });
 
     return result;
-  }, [assignments, campaigns, instances, responses, template, closedQuestions]);
+  }, [assignments, campaigns, instances, responses, template, closedQuestions, rosterCountsByImp]);
 
   const selectedAssignment = useMemo(
     () => assignments.find((a) => a.id === selectedImpId) || null,
@@ -565,9 +619,16 @@ export default function ProfessorSurveys() {
                     </div>
                     <div style={{ textAlign: 'right' }}>
                       <span style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', display: 'block' }}>Part.</span>
-                      <strong style={{ fontSize: '0.92rem', color: '#34d399' }}>
-                        {m?.participantes || 0}
-                        {m?.totalAlumnos > 0 ? `/${m.totalAlumnos}` : ''}
+                      <strong style={{ fontSize: '0.92rem', color: '#34d399', whiteSpace: 'nowrap' }}>
+                        {selectedView === 'FINAL'
+                          ? `${formatCountValue(m?.avgParticipantes ?? 0)}/${formatCountValue(m?.avgTotalAlumnos ?? 0)}`
+                          : `${m?.participantes || 0}/${m?.totalAlumnos || 0}`}
+                      </strong>
+                    </div>
+                    <div style={{ textAlign: 'right' }}>
+                      <span style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', display: 'block' }}>%</span>
+                      <strong style={{ fontSize: '0.92rem', color: m?.participacion !== null && m?.participacion !== undefined ? '#34d399' : 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                        {formatPercent(m?.participacion)}
                       </strong>
                     </div>
                   </div>
@@ -1011,7 +1072,7 @@ const styles = {
   },
   modulesStrip: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fill, minmax(235px, 1fr))',
+    gridTemplateColumns: 'repeat(auto-fill, minmax(255px, 1fr))',
     gap: '0.9rem'
   },
   moduleSelectorCard: {

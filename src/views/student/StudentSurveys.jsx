@@ -248,6 +248,9 @@ export default function StudentSurveys() {
                 value={codeInput}
                 onChange={(e) => setCodeInput(e.target.value)}
                 style={{ textAlign: 'center', fontFamily: 'monospace', fontSize: '1.1rem', letterSpacing: '0.08em' }}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 required
                 autoFocus
               />
@@ -340,6 +343,9 @@ export default function StudentSurveys() {
                     placeholder="tu_usuario o tu_usuario@educa.madrid.org"
                     value={emailInput}
                     onChange={(e) => setEmailInput(e.target.value)}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     required
                     autoFocus
                   />
@@ -459,7 +465,7 @@ export default function StudentSurveys() {
                 </p>
               </div>
 
-              <div style={{ minWidth: '170px', textAlign: 'right' }}>
+              <div style={{ flex: '1 1 160px', maxWidth: '220px', textAlign: 'right', marginLeft: 'auto' }}>
                 <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: '4px' }}>
                   Progreso obligatorio
                 </div>
@@ -510,7 +516,7 @@ export default function StudentSurveys() {
                   key={section.id}
                   className="glass-panel"
                   style={{
-                    padding: '1.5rem',
+                    padding: 'clamp(1rem, 3vw, 1.5rem)',
                     borderRadius: '16px',
                     borderLeft: `4px solid ${section.accentColor || '#f97316'}`
                   }}
@@ -533,7 +539,7 @@ export default function StudentSurveys() {
                           key={q.id}
                           id={`survey-q-${q.id}`}
                           style={{
-                            padding: '1rem',
+                            padding: 'clamp(0.75rem, 2.5vw, 1rem)',
                             borderRadius: '12px',
                             background: isMissing
                               ? 'rgba(239, 68, 68, 0.08)'
@@ -594,7 +600,7 @@ export default function StudentSurveys() {
               <section
                 className="glass-panel"
                 style={{
-                  padding: '1.5rem',
+                  padding: 'clamp(1rem, 3vw, 1.5rem)',
                   borderRadius: '16px',
                   borderLeft: '4px solid #8b5cf6'
                 }}
@@ -658,16 +664,22 @@ export default function StudentSurveys() {
 
 const styles = {
   authContainer: {
-    minHeight: '100vh',
+    height: '100%',
+    minHeight: 0,
+    flex: 1,
+    overflowY: 'auto',
+    overflowX: 'hidden',
+    WebkitOverflowScrolling: 'touch',
     display: 'flex',
+    flexDirection: 'column',
     alignItems: 'center',
-    justifyContent: 'center',
-    padding: '1.5rem'
+    padding: 'clamp(0.85rem, 3vw, 1.5rem)'
   },
   authCard: {
     width: '100%',
     maxWidth: '480px',
-    padding: '2.25rem 2rem',
+    margin: 'auto',
+    padding: 'clamp(1.35rem, 4vw, 2.25rem) clamp(1.1rem, 4vw, 2rem)',
     borderRadius: '20px',
     display: 'flex',
     flexDirection: 'column',
@@ -758,7 +770,12 @@ const styles = {
     gap: '0.55rem'
   },
   portalShell: {
-    minHeight: '100vh',
+    height: '100%',
+    minHeight: 0,
+    flex: 1,
+    overflowY: 'auto',
+    overflowX: 'hidden',
+    WebkitOverflowScrolling: 'touch',
     display: 'flex',
     flexDirection: 'column'
   },
@@ -766,9 +783,9 @@ const styles = {
     display: 'flex',
     justifyContent: 'space-between',
     alignItems: 'center',
-    padding: '0.9rem 1.5rem',
+    padding: '0.8rem clamp(0.85rem, 3vw, 1.5rem)',
     borderBottom: '1px solid rgba(255,255,255,0.08)',
-    background: 'rgba(15, 23, 42, 0.72)',
+    background: 'rgba(15, 23, 42, 0.85)',
     backdropFilter: 'blur(12px)',
     position: 'sticky',
     top: 0,
@@ -787,8 +804,8 @@ const styles = {
     width: '100%',
     maxWidth: '880px',
     margin: '0 auto',
-    padding: '1.75rem 1.25rem 3rem',
-    flex: 1
+    padding: 'clamp(1rem, 3vw, 1.75rem) clamp(0.75rem, 3vw, 1.25rem) 3rem',
+    flex: '1 0 auto'
   },
   testModeBanner: {
     display: 'flex',
@@ -803,7 +820,7 @@ const styles = {
     marginBottom: '1.25rem'
   },
   surveyHeaderCard: {
-    padding: '1.5rem',
+    padding: 'clamp(1rem, 3vw, 1.5rem)',
     borderRadius: '18px'
   },
   campaignChip: {
@@ -830,8 +847,8 @@ const styles = {
   },
   ratingRow: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(6, minmax(40px, 1fr))',
-    gap: '0.5rem'
+    gridTemplateColumns: 'repeat(6, minmax(0, 1fr))',
+    gap: 'clamp(0.3rem, 1.5vw, 0.5rem)'
   },
   ratingBtn: {
     height: '44px',

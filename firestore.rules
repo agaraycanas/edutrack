@@ -291,6 +291,11 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
+    // Palabras de paso de alta docente por departamento (hasheadas): solo Cloud Functions
+    match /ies_departamento_accesos/{docId} {
+      allow read, write: if false;
+    }
+
     // =========================================================
     // DENEGACIÓN POR DEFECTO
     // =========================================================

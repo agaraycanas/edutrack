@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { db, auth } from '../../config/firebase';
 import Modal from '../../components/common/Modal';
 import OrlaModal from '../../components/management/OrlaModal';
+import DepartmentPassphraseCard from '../../components/management/DepartmentPassphraseCard';
 import { normalizePersonName, buildLocalInitialsAvatarDataUrl } from '../../utils/nameUtils';
 import { resolveProfilePhotoUrl } from '../../utils/storagePhotoUtils';
 import { 
@@ -473,6 +474,14 @@ export default function Users() {
           )}
         </div>
       </div>
+
+      {/* Gestión de palabra de paso de alta docente (exclusivo del Jefe de Departamento) */}
+      {activeRole === 'jefe_departamento' && (
+        <DepartmentPassphraseCard
+          iesId={selectedIesId}
+          myDeptName={myDeptName}
+        />
+      )}
 
       {/* Barra de Filtros */}
       <div style={styles.filterBar}>

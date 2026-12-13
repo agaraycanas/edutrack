@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import { Buffer } from 'node:buffer';
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { setGlobalOptions } from 'firebase-functions/v2';
@@ -1694,5 +1696,377 @@ export const purgeAcademicYearRoster = onCall({ secrets: ROSTER_SECRETS }, async
     ok: true,
     cursoAcademicoId,
     deleted: res.deleted
+  };
+});
+
+/**
+ * Comprueba en servidor si un correo @educa.madrid.org ya figura como personal docente
+ * registrado en `usuarios` antes de disparar un Enlace Mágico de Firebase Auth.
+ * Evita que alumnado despistado dispare correos/cuentas en Firebase Auth o llene solicitudes.
+ * No consulta el censo de alumnado ni expone ningún dato personal.
+ */
+export const checkTeacherLoginAccess = onCall(async (request) => {
+  const rawEmail = request.data?.email;
+  if (typeof rawEmail !== 'string' || !rawEmail.trim()) {
+    throw new HttpsError('invalid-argument', 'Introduce un usuario o correo de EducaMadrid.');
+  }
+
+  let clean = rawEmail.trim().toLowerCase();
+  if (!clean.includes('@')) {
+    clean = `${clean}@educa.madrid.org`;
+  }
+  if (!clean.endsWith('@educa.madrid.org')) {
+    throw new HttpsError(
+      'invalid-argument',
+      'Solo se permiten cuentas oficiales @educa.madrid.org.'
+    );
+  }
+
+  const snap = await db
+    .collection('usuarios')
+    .where('email', '==', clean)
+    .limit(1)
+    .get();
+
+  return {
+    ok: true,
+    isRegistered: !snap.empty
+  };
+});
+
+// ============================================================================
+// PALABRA DE PASO DE DEPARTAMENTO PARA ALTA DOCENTE (AUTO-ALTA ROL PROFESOR)
+// ============================================================================
+
+const normalizeDepartmentPassphrase = (raw) =>
+  String(raw || '')
+    .trim()
+    .toLowerCase();
+
+const hashDepartmentPassphrase = (salt, cleanPassphrase) =>
+  crypto.createHmac('sha256', String(salt)).update(cleanPassphrase).digest('hex');
+
+const buildDeptPassphraseDocId = (iesId, departamento) => {
+  const safeIes = String(iesId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeDept = String(departamento || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return `${safeIes}__${safeDept || 'general'}`;
+};
+
+const findActiveDepartmentByPassphrase = async (cleanPassphrase) => {
+  if (!cleanPassphrase || cleanPassphrase.length < 6) return null;
+  const activeSnap = await db
+    .collection('ies_departamento_accesos')
+    .where('active', '==', true)
+    .get();
+
+  for (const docSnap of activeSnap.docs) {
+    const data = docSnap.data();
+    if (!data?.salt || !data?.passphraseHash) continue;
+    const candidateHex = hashDepartmentPassphrase(data.salt, cleanPassphrase);
+    const a = Buffer.from(candidateHex, 'hex');
+    const b = Buffer.from(String(data.passphraseHash), 'hex');
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      return { id: docSnap.id, ...data };
+    }
+  }
+  return null;
+};
+
+const isDepartmentHeadForScope = (activeRoles = [], iesId, departamento) => {
+  const targetDept = String(departamento || '').trim().toLowerCase();
+  if (!iesId || !targetDept) return false;
+  return activeRoles.some(
+    (r) =>
+      r.rol === 'jefe_departamento' &&
+      r.iesId === iesId &&
+      String(r.departamento || '').trim().toLowerCase() === targetDept
+  );
+};
+
+/**
+ * Devuelve el estado de la palabra de paso de un departamento (nunca la palabra ni el hash).
+ * Solo accesible para el Jefe de Departamento de ese departamento concreto.
+ */
+export const getDepartmentPassphraseStatus = onCall(async (request) => {
+  const { iesId, departamento } = request.data || {};
+  if (!iesId || !departamento) {
+    throw new HttpsError('invalid-argument', 'Faltan iesId o departamento.');
+  }
+
+  const caller = await getCallerProfile(request);
+  if (!isDepartmentHeadForScope(caller.activeRoles, iesId, departamento)) {
+    throw new HttpsError(
+      'permission-denied',
+      'Solo el Jefe de Departamento de este departamento puede consultar su palabra de paso.'
+    );
+  }
+
+  const docId = buildDeptPassphraseDocId(iesId, departamento);
+  const snap = await db.collection('ies_departamento_accesos').doc(docId).get();
+  if (!snap.exists) {
+    return {
+      ok: true,
+      configured: false,
+      active: false,
+      updatedAt: null,
+      updatedByName: null
+    };
+  }
+
+  const d = snap.data();
+  return {
+    ok: true,
+    configured: Boolean(d.passphraseHash),
+    active: Boolean(d.active && d.passphraseHash),
+    updatedAt: d.updatedAt || null,
+    updatedByName: d.updatedByName || null
+  };
+});
+
+/**
+ * Crea, modifica, pausa o reactiva la palabra de paso de alta docente de un departamento.
+ * Acciones: 'set' | 'toggle' | 'delete'
+ */
+export const manageDepartmentPassphrase = onCall(async (request) => {
+  const { iesId, departamento, action, passphrase, active } = request.data || {};
+  if (!iesId || !departamento || !action) {
+    throw new HttpsError('invalid-argument', 'Faltan iesId, departamento o action.');
+  }
+
+  const caller = await getCallerProfile(request);
+  if (!isDepartmentHeadForScope(caller.activeRoles, iesId, departamento)) {
+    throw new HttpsError(
+      'permission-denied',
+      'Solo el Jefe de Departamento de este departamento puede gestionar su palabra de paso.'
+    );
+  }
+
+  const docId = buildDeptPassphraseDocId(iesId, departamento);
+  const docRef = db.collection('ies_departamento_accesos').doc(docId);
+  const actorName =
+    `${caller.userData?.nombre || ''} ${caller.userData?.apellidos || ''}`.trim() ||
+    caller.email ||
+    request.auth?.token?.email ||
+    caller.uid ||
+    'Jefe de Departamento';
+  const nowIso = new Date().toISOString();
+
+  if (action === 'set') {
+    const clean = normalizeDepartmentPassphrase(passphrase);
+    if (clean.length < 6) {
+      throw new HttpsError(
+        'invalid-argument',
+        'La palabra de paso debe tener al menos 6 caracteres.'
+      );
+    }
+
+    // Evitar colisión exacta con otra palabra activa de otro departamento
+    const existingCollision = await findActiveDepartmentByPassphrase(clean);
+    if (existingCollision && existingCollision.id !== docId) {
+      throw new HttpsError(
+        'already-exists',
+        'Esa palabra de paso ya está en uso por otro departamento. Elige una más específica (p. ej. añade el curso o siglas).'
+      );
+    }
+
+    const salt = crypto.randomBytes(32).toString('hex');
+    const passphraseHash = hashDepartmentPassphrase(salt, clean);
+
+    const iesSnap = await db.collection('ies').doc(iesId).get();
+    const iesNombre = iesSnap.exists ? iesSnap.data()?.nombre || '' : '';
+
+    await docRef.set(
+      {
+        iesId,
+        iesNombre,
+        departamento: String(departamento).trim(),
+        salt,
+        passphraseHash,
+        active: true,
+        updatedAt: nowIso,
+        updatedBy: caller.uid,
+        updatedByName: actorName
+      },
+      { merge: true }
+    );
+
+    return {
+      ok: true,
+      configured: true,
+      active: true,
+      updatedAt: nowIso,
+      updatedByName: actorName
+    };
+  }
+
+  if (action === 'toggle') {
+    const snap = await docRef.get();
+    if (!snap.exists || !snap.data()?.passphraseHash) {
+      throw new HttpsError(
+        'failed-precondition',
+        'Primero debes crear una palabra de paso para este departamento.'
+      );
+    }
+    const nextActive = typeof active === 'boolean' ? active : !snap.data().active;
+    await docRef.update({
+      active: nextActive,
+      updatedAt: nowIso,
+      updatedBy: caller.uid,
+      updatedByName: actorName
+    });
+    return {
+      ok: true,
+      configured: true,
+      active: nextActive,
+      updatedAt: nowIso,
+      updatedByName: actorName
+    };
+  }
+
+  if (action === 'delete') {
+    await docRef.delete();
+    return {
+      ok: true,
+      configured: false,
+      active: false,
+      updatedAt: null,
+      updatedByName: null
+    };
+  }
+
+  throw new HttpsError('invalid-argument', `Acción no soportada: "${action}".`);
+});
+
+/**
+ * Valida en servidor la palabra de paso del departamento antes de enviar el Enlace Mágico
+ * a un profesor nuevo en /login (evita que alumnado dispare correos en Firebase Auth).
+ */
+export const verifyDepartmentPassphraseForLogin = onCall(async (request) => {
+  const { email, passphrase } = request.data || {};
+  if (typeof email !== 'string' || !email.trim()) {
+    throw new HttpsError('invalid-argument', 'Introduce un correo de EducaMadrid.');
+  }
+
+  let cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail.includes('@')) {
+    cleanEmail = `${cleanEmail}@educa.madrid.org`;
+  }
+  if (!cleanEmail.endsWith('@educa.madrid.org')) {
+    throw new HttpsError(
+      'invalid-argument',
+      'Solo se permiten cuentas oficiales @educa.madrid.org.'
+    );
+  }
+
+  const cleanPass = normalizeDepartmentPassphrase(passphrase);
+  if (cleanPass.length < 6) {
+    return { ok: true, valid: false };
+  }
+
+  const match = await findActiveDepartmentByPassphrase(cleanPass);
+  if (!match) {
+    return { ok: true, valid: false };
+  }
+
+  return {
+    ok: true,
+    valid: true,
+    iesId: match.iesId,
+    iesNombre: match.iesNombre || '',
+    departamento: match.departamento
+  };
+});
+
+/**
+ * Completa el alta directa de un nuevo profesor validando de nuevo la palabra de paso
+ * en servidor. Activa únicamente el rol 'profesor' en el IES y departamento correspondientes
+ * (nunca roles privilegiados como jefatura o superadmin).
+ */
+export const completeTeacherRegistrationWithPassphrase = onCall(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError('unauthenticated', 'Debes iniciar sesión con tu enlace de EducaMadrid.');
+  }
+
+  const authEmail = (request.auth.token?.email || '').trim().toLowerCase();
+  if (!authEmail.endsWith('@educa.madrid.org')) {
+    throw new HttpsError(
+      'permission-denied',
+      'Solo se permiten cuentas oficiales @educa.madrid.org.'
+    );
+  }
+
+  const { nombre, apellidos, passphrase } = request.data || {};
+  const cleanNombre = String(nombre || '').trim();
+  const cleanApellidos = String(apellidos || '').trim();
+  if (!cleanNombre || !cleanApellidos) {
+    throw new HttpsError('invalid-argument', 'Debes indicar tu nombre y apellidos.');
+  }
+
+  const cleanPass = normalizeDepartmentPassphrase(passphrase);
+  const match = await findActiveDepartmentByPassphrase(cleanPass);
+  if (!match) {
+    throw new HttpsError(
+      'permission-denied',
+      'La palabra de paso no es válida o las altas están pausadas. Pídesela a tu Jefe de Departamento.'
+    );
+  }
+
+  const uid = request.auth.uid;
+  const userRef = db.collection('usuarios').doc(uid);
+  const existingSnap = await userRef.get();
+
+  const newRole = {
+    iesId: match.iesId,
+    rol: 'profesor',
+    departamento: match.departamento,
+    estado: 'activo'
+  };
+
+  if (existingSnap.exists) {
+    const existing = existingSnap.data() || {};
+    const prevRoles = Array.isArray(existing.roles) ? existing.roles : [];
+    const alreadyHas = prevRoles.some(
+      (r) => r.iesId === match.iesId && r.rol === 'profesor' && r.estado === 'activo'
+    );
+    const nextRoles = alreadyHas ? prevRoles : [...prevRoles, newRole];
+    const prevIes = Array.isArray(existing.iesIds) ? existing.iesIds : [];
+    const nextIes = prevIes.includes(match.iesId) ? prevIes : [...prevIes, match.iesId];
+
+    await userRef.set(
+      {
+        nombre: cleanNombre,
+        apellidos: cleanApellidos,
+        email: authEmail,
+        roles: nextRoles,
+        iesIds: nextIes,
+        updatedAt: FieldValue.serverTimestamp()
+      },
+      { merge: true }
+    );
+  } else {
+    await userRef.set({
+      nombre: cleanNombre,
+      apellidos: cleanApellidos,
+      email: authEmail,
+      foto: request.auth.token?.picture || null,
+      roles: [newRole],
+      iesIds: [match.iesId],
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp()
+    });
+  }
+
+  return {
+    ok: true,
+    iesId: match.iesId,
+    iesNombre: match.iesNombre || '',
+    departamento: match.departamento,
+    rol: 'profesor'
   };
 });
