@@ -21,7 +21,8 @@ import {
   QrCode,
   UserCheck,
   RotateCcw,
-  SlidersHorizontal
+  SlidersHorizontal,
+  RefreshCw
 } from 'lucide-react';
 import {
   DEFAULT_SURVEY_TEMPLATE,
@@ -485,6 +486,17 @@ export default function ProfessorSurveys() {
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            className="btn-icon"
+            onClick={loadProfessorData}
+            disabled={loading}
+            style={{ width: '36px', height: '36px', minWidth: '36px', minHeight: '36px', borderRadius: '9px', background: 'rgba(255,255,255,0.04)', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }}
+            title="Actualizar participación y resultados"
+          >
+            <RefreshCw size={17} style={loading ? { animation: 'spin 1s linear infinite' } : undefined} />
+          </button>
 
           <button
             type="button"

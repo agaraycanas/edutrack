@@ -26,7 +26,8 @@ import {
   Edit2,
   ChevronDown,
   ChevronUp,
-  SlidersHorizontal
+  SlidersHorizontal,
+  RefreshCw
 } from 'lucide-react';
 import Modal from '../../components/common/Modal';
 import SurveyManageModal from '../../components/surveys/SurveyManageModal';
@@ -723,6 +724,17 @@ export default function DepartmentSurveys() {
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            className="btn-icon"
+            onClick={loadDepartmentSurveyData}
+            disabled={loading}
+            style={styles.toolbarIconBtn}
+            title="Actualizar participación y resultados"
+          >
+            <RefreshCw size={17} style={loading ? { animation: 'spin 1s linear infinite' } : undefined} />
+          </button>
 
           <button
             type="button"
