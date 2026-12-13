@@ -1291,7 +1291,7 @@ export const manageGroupRoster = onCall({ secrets: ROSTER_SECRETS }, async (requ
     }
 
     const { validEmails, invalidCount, duplicateCount } = normalizeEmailBatch(emails);
-    if (validEmails.length === 0) {
+    if ((action === 'merge_list' || emails.length > 0) && validEmails.length === 0) {
       throw new HttpsError(
         'invalid-argument',
         'No se encontró ningún correo @educa.madrid.org válido en el listado proporcionado.'
@@ -1604,7 +1604,7 @@ export const manageImparticionRoster = onCall({ secrets: ROSTER_SECRETS }, async
     }
 
     const { validEmails, invalidCount, duplicateCount } = normalizeEmailBatch(emails);
-    if (validEmails.length === 0) {
+    if ((action === 'merge_list' || emails.length > 0) && validEmails.length === 0) {
       throw new HttpsError(
         'invalid-argument',
         'No se encontró ningún correo @educa.madrid.org válido en el listado proporcionado.'

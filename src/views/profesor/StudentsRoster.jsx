@@ -389,8 +389,8 @@ export default function StudentsRoster() {
     try {
       if (scope === 'group') {
         if (action === 'replace_list') {
-          if (parsedEmails.validEmails.length === 0) {
-            throw new Error('Pega o importa al menos un correo @educa.madrid.org válido.');
+          if (parsedEmails.validEmails.length === 0 && actionModal.rawEmailsText.trim().length > 0) {
+            throw new Error('No se encontró ningún correo @educa.madrid.org válido en el texto pegado.');
           }
           const res = await replaceGroupRosterList({
             grupoId: target.id,
@@ -472,7 +472,8 @@ export default function StudentsRoster() {
             showToast(`Alumno retirado de ${target.asignaturaSigla} (${res.effectiveCount} alumnos).`);
           }
         } else if (action === 'merge_list' || action === 'replace_list') {
-          if (parsedEmails.validEmails.length === 0) {
+          const allowEmptyReplace = listMode === 'replace' && actionModal.rawEmailsText.trim().length === 0;
+          if (parsedEmails.validEmails.length === 0 && !allowEmptyReplace) {
             throw new Error('Pega o importa al menos un correo @educa.madrid.org válido.');
           }
           const res =
@@ -896,22 +897,47 @@ export default function StudentsRoster() {
                   alignItems: 'center',
                   gap: '0.5rem',
                   fontSize: '0.82rem',
-                  color: parsedEmails.validEmails.length > 0 ? '#fde68a' : 'var(--text-secondary)',
-                  cursor: parsedEmails.validEmails.length > 0 ? 'pointer' : 'not-allowed',
-                  opacity: parsedEmails.validEmails.length > 0 ? 1 : 0.6,
+                  color:
+                    parsedEmails.validEmails.length > 0 || actionModal.rawEmailsText.trim() === ''
+                      ? '#fde68a'
+                      : 'var(--text-secondary)',
+                  cursor:
+                    parsedEmails.validEmails.length > 0 || actionModal.rawEmailsText.trim() === ''
+                      ? 'pointer'
+                      : 'not-allowed',
+                  opacity:
+                    parsedEmails.validEmails.length > 0 || actionModal.rawEmailsText.trim() === ''
+                      ? 1
+                      : 0.6,
                   flex: '1 1 240px'
                 }}
               >
                 <input
                   type="checkbox"
-                  disabled={parsedEmails.validEmails.length === 0 || actionModal.busy}
-                  checked={actionModal.confirmReplace && parsedEmails.validEmails.length > 0}
+                  disabled={
+                    actionModal.busy ||
+                    (parsedEmails.validEmails.length === 0 && actionModal.rawEmailsText.trim() !== '')
+                  }
+                  checked={
+                    actionModal.confirmReplace &&
+                    (parsedEmails.validEmails.length > 0 || actionModal.rawEmailsText.trim() === '')
+                  }
                   onChange={(e) =>
                     setActionModal((prev) => ({ ...prev, confirmReplace: e.target.checked }))
                   }
                 />
                 <span>
-                  {actionModal.scope === 'imparticion' ? (
+                  {parsedEmails.validEmails.length === 0 && actionModal.rawEmailsText.trim() === '' ? (
+                    actionModal.scope === 'imparticion' ? (
+                      <>
+                        Confirmo vaciar la lista <strong>solo en {actionModal.target?.asignaturaSigla}</strong> (<strong>0</strong> alumnos)
+                      </>
+                    ) : (
+                      <>
+                        Confirmo vaciar la lista base del grupo <strong>{actionModal.target?.nombre}</strong> (<strong>0</strong> alumnos)
+                      </>
+                    )
+                  ) : actionModal.scope === 'imparticion' ? (
                     <>
                       Confirmo sustituir la lista <strong>solo en {actionModal.target?.asignaturaSigla}</strong> por estos{' '}
                       <strong>{parsedEmails.validEmails.length}</strong> alumnos
@@ -944,8 +970,10 @@ export default function StudentsRoster() {
                   className="btn-primary"
                   disabled={
                     actionModal.busy ||
-                    parsedEmails.validEmails.length === 0 ||
-                    (needsReplaceConfirm && !actionModal.confirmReplace)
+                    (needsReplaceConfirm
+                      ? (parsedEmails.validEmails.length === 0 && actionModal.rawEmailsText.trim() !== '') ||
+                        !actionModal.confirmReplace
+                      : parsedEmails.validEmails.length === 0)
                   }
                   style={{ padding: '0.6rem 1.15rem', fontSize: '0.86rem', gap: '6px' }}
                 >
@@ -953,7 +981,9 @@ export default function StudentsRoster() {
                   {actionModal.busy
                     ? 'Cifrando en Cloud EducaMadrid...'
                     : needsReplaceConfirm
-                    ? `Sustituir lista (${parsedEmails.validEmails.length})`
+                    ? parsedEmails.validEmails.length === 0 && actionModal.rawEmailsText.trim() === ''
+                      ? 'Vaciar lista (0)'
+                      : `Sustituir lista (${parsedEmails.validEmails.length})`
                     : `Procesar lista (${parsedEmails.validEmails.length})`}
                 </button>
               ) : (
