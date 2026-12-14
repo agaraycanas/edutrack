@@ -371,9 +371,7 @@ export default function SurveyManageModal({
     }
   };
 
-  const moodleSnippet = `Encuesta anónima de calidad docente — ${liveInstance.asignaturaNombre} (${liveInstance.grupoNombre})\nEnlace directo: ${surveyUrl}${
-    liveInstance.publicCode ? `\nCódigo de acceso: ${liveInstance.publicCode}` : ''
-  }\nIntroduce tu usuario @educa.madrid.org (solo para verificar que perteneces al grupo; el correo no se guarda y tu voto es 100 % anónimo).`;
+  const moodleSnippet = `Encuesta anónima de calidad docente — ${liveInstance.asignaturaNombre} (${liveInstance.grupoNombre})\nEnlace directo: ${surveyUrl}\nIntroduce tu usuario @educa.madrid.org (solo para verificar que perteneces al grupo; el correo no se guarda y tu voto es 100 % anónimo).`;
 
   return (
     <Modal
