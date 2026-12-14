@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { db, auth } from '../../config/firebase';
 import {
   collection,
@@ -21,6 +21,9 @@ import {
   Copy,
   Check,
   FileSpreadsheet,
+  FileText,
+  Image,
+  Printer,
   ExternalLink,
   Layers,
   Edit2,
@@ -52,6 +55,14 @@ import {
   getProfessorSiglas
 } from '../../utils/surveyMetrics';
 import { exportAnalyticsToExcel } from '../../utils/studentRosterUtils';
+import {
+  buildSurveyReportContent,
+  copyRichHtmlToClipboard,
+  renderReportToPngBlob,
+  copyImageBlobToClipboard,
+  downloadBlobFile,
+  printSurveyReportLandscape
+} from '../../utils/surveyReportHtml';
 
 const CYCLE_HEADER_COLORS = {
   DAM: { bg: 'rgba(234, 88, 12, 0.35)', border: 'rgba(251, 146, 60, 0.5)', text: '#fed7aa' },
@@ -115,6 +126,10 @@ export default function DepartmentSurveys() {
   const [selectedMatrixView, setSelectedMatrixView] = useState('FINAL'); // 'FINAL' | campanaId
   const [showTrends, setShowTrends] = useState(true);
   const [drilldownCol, setDrilldownCol] = useState(null);
+  const topScrollRef = useRef(null);
+  const matrixScrollRef = useRef(null);
+  const isSyncingScrollRef = useRef(null);
+  const [matrixScrollWidth, setMatrixScrollWidth] = useState(0);
 
   // Modal Crear / Editar convocatoria y seleccionar módulos uno a uno
   const [publishModal, setPublishModal] = useState({
@@ -131,6 +146,14 @@ export default function DepartmentSurveys() {
     isOpen: false,
     type: null, // 'close' | 'reopen' | 'delete'
     campaign: null
+  });
+
+  // Modal de informe condensado para copiar a Google Docs / imprimir en apaisado
+  const [reportModal, setReportModal] = useState({
+    isOpen: false,
+    mode: 'blocks', // 'blocks' | 'items' | 'groups'
+    onlyWithData: false,
+    copiedKind: null // null | 'image' | 'table'
   });
 
   const [isProcessing, setIsProcessing] = useState(false);
@@ -330,10 +353,117 @@ export default function DepartmentSurveys() {
     return analytics.campaignViews[selectedMatrixView] || analytics.finalView;
   }, [analytics, selectedMatrixView]);
 
+  useEffect(() => {
+    if (activeTab !== 'matriz') return;
+    const el = matrixScrollRef.current;
+    if (!el) return;
+
+    const updateWidth = () => {
+      setMatrixScrollWidth(el.scrollWidth);
+    };
+    updateWidth();
+
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
+
+    return () => observer.disconnect();
+  }, [activeTab, analytics.columns.length, selectedMatrixView]);
+
+  const syncMatrixScroll = (source, target, tag) => {
+    if (!source || !target) return;
+    if (isSyncingScrollRef.current && isSyncingScrollRef.current !== tag) return;
+    isSyncingScrollRef.current = tag;
+    target.scrollLeft = source.scrollLeft;
+    requestAnimationFrame(() => {
+      if (isSyncingScrollRef.current === tag) {
+        isSyncingScrollRef.current = null;
+      }
+    });
+  };
+
   const selectedYearObj = useMemo(
     () => academicYears.find((y) => y.id === selectedYearId) || null,
     [academicYears, selectedYearId]
   );
+
+  const currentMatrixTitle = useMemo(() => {
+    if (selectedMatrixView === 'FINAL') return 'FINAL (Media)';
+    return analytics.orderedCampaigns.find((c) => c.id === selectedMatrixView)?.titulo || 'FINAL';
+  }, [selectedMatrixView, analytics.orderedCampaigns]);
+
+  const reportContent = useMemo(() => {
+    if (!reportModal.isOpen) return { html: '', plainText: '', rowCount: 0 };
+    return buildSurveyReportContent({
+      academicYearLabel: selectedYearObj?.nombre || '',
+      department: userDept,
+      viewTitle: currentMatrixTitle,
+      template: activeTemplate,
+      analytics,
+      viewData: currentMatrixData,
+      mode: reportModal.mode,
+      onlyWithData: reportModal.onlyWithData
+    });
+  }, [
+    reportModal.isOpen,
+    reportModal.mode,
+    reportModal.onlyWithData,
+    selectedYearObj,
+    userDept,
+    currentMatrixTitle,
+    activeTemplate,
+    analytics,
+    currentMatrixData
+  ]);
+
+  const handleCopyReportImageForDocs = async () => {
+    if (!reportContent.model) return;
+    try {
+      const blob = await renderReportToPngBlob(reportContent.model);
+      await copyImageBlobToClipboard(blob);
+      setReportModal((prev) => ({ ...prev, copiedKind: 'image' }));
+      showToast('Imagen en alta resolución copiada. Pega con Ctrl+V en Google Docs (cabe en 1 página apaisada).');
+      setTimeout(() => {
+        setReportModal((prev) => (prev.copiedKind === 'image' ? { ...prev, copiedKind: null } : prev));
+      }, 3000);
+    } catch (err) {
+      console.error('Error copiando imagen para Google Docs:', err);
+      // Fallback: descargar el PNG para que pueda insertarlo directamente
+      try {
+        const blob = await renderReportToPngBlob(reportContent.model);
+        downloadBlobFile(blob, `Informe_Calidad_${selectedYearObj?.nombre || 'curso'}.png`);
+        showToast('No se pudo copiar la imagen al portapapeles; se ha descargado como PNG para insertarla en Docs.');
+      } catch {
+        showToast('No se pudo generar la imagen del informe.', 'error');
+      }
+    }
+  };
+
+  const handleCopyReportForDocs = async () => {
+    if (!reportContent.html) return;
+    try {
+      await copyRichHtmlToClipboard(reportContent.html, reportContent.plainText);
+      setReportModal((prev) => ({ ...prev, copiedKind: 'table' }));
+      showToast('Tabla editable copiada. Pega con Ctrl+V en Google Docs (orientación horizontal).');
+      setTimeout(() => {
+        setReportModal((prev) => (prev.copiedKind === 'table' ? { ...prev, copiedKind: null } : prev));
+      }, 3000);
+    } catch (err) {
+      console.error('Error copiando informe para Google Docs:', err);
+      showToast('No se pudo copiar al portapapeles. Prueba con Copiar imagen o Imprimir / PDF.', 'error');
+    }
+  };
+
+  const handlePrintReport = () => {
+    if (!reportContent.html) return;
+    const ok = printSurveyReportLandscape(
+      reportContent.html,
+      `Métricas Calidad ${userDept || ''} ${selectedYearObj?.nombre || ''}`.trim()
+    );
+    if (!ok) {
+      showToast('El navegador bloqueó la ventana de impresión. Permite ventanas emergentes e inténtalo de nuevo.', 'error');
+    }
+  };
 
   // --- CREAR / EDITAR CONVOCATORIA Y SELECCIÓN DE MÓDULOS ---
 
@@ -870,6 +1000,16 @@ export default function DepartmentSurveys() {
                   )}
                   <button
                     type="button"
+                    className="btn-primary"
+                    onClick={() => setReportModal((prev) => ({ ...prev, isOpen: true, copiedKind: null }))}
+                    style={{ padding: '0.45rem 0.9rem', fontSize: '0.82rem', gap: '6px' }}
+                    title="Generar informe condensado en una página apaisada para pegar en Google Docs"
+                  >
+                    <FileText size={15} />
+                    Informe Docs
+                  </button>
+                  <button
+                    type="button"
                     className="btn-secondary"
                     onClick={handleExportExcel}
                     style={{ padding: '0.45rem 0.9rem', fontSize: '0.82rem', gap: '6px' }}
@@ -880,8 +1020,21 @@ export default function DepartmentSurveys() {
                 </div>
               </div>
 
+              {/* Barra de scroll horizontal superior sincronizada */}
+              <div
+                ref={topScrollRef}
+                onScroll={() => syncMatrixScroll(topScrollRef.current, matrixScrollRef.current, 'top')}
+                style={styles.topScrollWrapper}
+              >
+                <div style={{ width: `${matrixScrollWidth}px`, height: '1px' }} />
+              </div>
+
               {/* Tabla Matriz estilo Excel con columnas fijas a la izquierda */}
-              <div style={styles.matrixScrollWrapper}>
+              <div
+                ref={matrixScrollRef}
+                onScroll={() => syncMatrixScroll(matrixScrollRef.current, topScrollRef.current, 'matrix')}
+                style={styles.matrixScrollWrapper}
+              >
                 <table style={styles.matrixTable}>
                   <thead>
                     {/* Fila 1: Título vista + Grupos */}
@@ -1987,6 +2140,98 @@ export default function DepartmentSurveys() {
         )}
       </Modal>
 
+      {/* ================= MODAL: INFORME CONDENSADO PARA GOOGLE DOCS ================= */}
+      <Modal
+        isOpen={reportModal.isOpen}
+        onClose={() => setReportModal((prev) => ({ ...prev, isOpen: false }))}
+        title={`Informe condensado — ${currentMatrixTitle}`}
+        maxWidth="1120px"
+        footer={
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', gap: '0.75rem', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+              Recomendado para Google Docs: copia como imagen (1 página apaisada exacta) o como tabla editable.
+            </span>
+            <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={handlePrintReport}
+                style={{ gap: '6px' }}
+              >
+                <Printer size={15} />
+                PDF
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={handleCopyReportForDocs}
+                style={{ gap: '6px' }}
+              >
+                {reportModal.copiedKind === 'table' ? <Check size={15} /> : <Copy size={15} />}
+                {reportModal.copiedKind === 'table' ? '¡Tabla copiada!' : 'Copiar tabla'}
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={handleCopyReportImageForDocs}
+                style={{ gap: '6px' }}
+              >
+                {reportModal.copiedKind === 'image' ? <Check size={15} /> : <Image size={15} />}
+                {reportModal.copiedKind === 'image' ? '¡Imagen copiada!' : 'Copiar imagen para Docs'}
+              </button>
+            </div>
+          </div>
+        }
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+            <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+              {[
+                { id: 'blocks', label: 'Condensado (bloques)' },
+                { id: 'items', label: 'Completo (13 ítems)' },
+                { id: 'groups', label: 'Ultra-compacto (grupos)' }
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setReportModal((prev) => ({ ...prev, mode: opt.id, copiedKind: null }))}
+                  style={{
+                    ...styles.evalPill,
+                    ...(reportModal.mode === opt.id ? styles.evalPillActive : {})
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem', color: 'var(--text-secondary)', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={reportModal.onlyWithData}
+                onChange={(e) =>
+                  setReportModal((prev) => ({ ...prev, onlyWithData: e.target.checked, copiedKind: null }))
+                }
+              />
+              Solo módulos con respuestas
+            </label>
+          </div>
+
+          <div
+            style={{
+              background: '#ffffff',
+              color: '#0f172a',
+              borderRadius: '10px',
+              padding: '1rem 1.15rem',
+              border: '1px solid rgba(148, 163, 184, 0.35)',
+              overflowX: 'auto',
+              boxShadow: '0 4px 18px rgba(0, 0, 0, 0.25)'
+            }}
+            dangerouslySetInnerHTML={{ __html: reportContent.html }}
+          />
+        </div>
+      </Modal>
+
       {/* ================= MODAL: CONFIRMAR ACCIÓN DE CONVOCATORIA ================= */}
       <Modal
         isOpen={campaignActionModal.isOpen}
@@ -2172,6 +2417,11 @@ const styles = {
     background: 'rgba(16, 185, 129, 0.2)',
     border: '1px solid #10b981',
     color: '#fff'
+  },
+  topScrollWrapper: {
+    overflowX: 'auto',
+    overflowY: 'hidden',
+    marginBottom: '6px'
   },
   matrixScrollWrapper: {
     overflowX: 'auto',
