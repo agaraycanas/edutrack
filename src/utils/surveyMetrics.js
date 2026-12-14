@@ -74,6 +74,14 @@ export const formatPercent = (ratio) => {
   return `${Math.round(ratio * 100)}%`;
 };
 
+export const formatParticipationRatio = (participantes, totalAlumnos) => {
+  const p = Number(participantes) || 0;
+  const t = Number(totalAlumnos) || 0;
+  if (t > 0) return `${p}/${t}`;
+  if (p > 0) return `${p}/-`;
+  return '-';
+};
+
 /**
  * Parsea el nombre de grupo (DAM1d, DAM1v, DAW2, SMR1A, IFC2) para agrupar y ordenar.
  */
@@ -348,13 +356,19 @@ export const buildDepartmentAnalytics = ({
       0
     );
 
+    const totalAlumnosGlobal = columns.reduce(
+      (acc, c) => acc + (enrichedByImp[c.imparticionId]?.totalAlumnos || 0),
+      0
+    );
+
     return {
       metricsByImp: enrichedByImp,
       mediaGrupo,
       mediaCurso,
       mediaGlobal,
       participacionGlobal,
-      totalRespuestas
+      totalRespuestas,
+      totalAlumnosGlobal
     };
   };
 
@@ -434,7 +448,7 @@ export const buildDepartmentAnalytics = ({
 
     finalRawMetrics[impId] = {
       participantes: evalsWithData.reduce((acc, m) => acc + (m.participantes || 0), 0),
-      totalAlumnos: evalsWithData[evalsWithData.length - 1]?.totalAlumnos || enrolledCountByImparticion[impId] || 0,
+      totalAlumnos: evalsWithData.reduce((acc, m) => acc + (m.totalAlumnos || 0), 0),
       participacion,
       itemScores,
       nota,

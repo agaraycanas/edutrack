@@ -238,6 +238,12 @@ export const exportAnalyticsToExcel = ({
     const rNota = ['', 'NOTA'];
     const rNotaPr = ['', 'Nota PR'];
     const rProf = ['', 'PROF'];
+    const rResp = [
+      'Resp.',
+      viewData.totalAlumnosGlobal > 0
+        ? `${viewData.totalRespuestas || 0}/${viewData.totalAlumnosGlobal}`
+        : ''
+    ];
     const rPart = ['Part.', viewData.participacionGlobal !== null ? `${Math.round(viewData.participacionGlobal * 100)}%` : ''];
 
     analytics.groupedColumns.forEach((grp) => {
@@ -248,11 +254,18 @@ export const exportAnalyticsToExcel = ({
         rNota.push(m?.nota !== null && m?.nota !== undefined ? Number(m.nota.toFixed(2)) : '');
         rNotaPr.push(m?.notaPr !== null && m?.notaPr !== undefined ? Number(m.notaPr.toFixed(2)) : '');
         rProf.push(col.profesorSiglas);
+        rResp.push(
+          m?.totalAlumnos > 0
+            ? `${m.participantes || 0}/${m.totalAlumnos}`
+            : m?.participantes > 0
+            ? `${m.participantes}/-`
+            : ''
+        );
         rPart.push(m?.participacion !== null && m?.participacion !== undefined ? `${Math.round(m.participacion * 100)}%` : '');
       });
     });
 
-    rows.push(rGroups, rMods, rNota, rNotaPr, rProf, rPart);
+    rows.push(rGroups, rMods, rNota, rNotaPr, rProf, rResp, rPart);
 
     let lastSection = '';
     closedQuestions.forEach((q) => {

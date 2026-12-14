@@ -47,6 +47,7 @@ import {
   formatScore,
   formatDelta,
   formatPercent,
+  formatParticipationRatio,
   getScoreHeatmapStyle,
   getProfessorSiglas
 } from '../../utils/surveyMetrics';
@@ -1021,6 +1022,46 @@ export default function DepartmentSurveys() {
                             {col.profesorSiglas}
                           </td>
                         ));
+                      })}
+                    </tr>
+
+                    {/* Fila Resp. (total real: contestadas / alumnos del grupo) */}
+                    <tr>
+                      <td
+                        title="Encuestas contestadas / Alumnos en el grupo"
+                        style={{ ...styles.stickySectionCol, background: '#13172a', color: '#94a3b8' }}
+                      >
+                        Resp.
+                      </td>
+                      <td
+                        title={`${currentMatrixData.totalRespuestas || 0} encuestas contestadas / ${currentMatrixData.totalAlumnosGlobal || 0} alumnos`}
+                        style={{ ...styles.stickyItemCol, background: '#13172a', color: '#93c5fd', fontWeight: '700', fontSize: '0.74rem' }}
+                      >
+                        {formatParticipationRatio(
+                          currentMatrixData.totalRespuestas,
+                          currentMatrixData.totalAlumnosGlobal
+                        )}
+                      </td>
+                      {analytics.groupedColumns.map((grp) => {
+                        const cs = getCycleStyle(grp.parsed.ciclo);
+                        return grp.columns.map((col, cIdx) => {
+                          const m = currentMatrixData.metricsByImp[col.imparticionId];
+                          return (
+                            <td
+                              key={col.imparticionId}
+                              title={`${m?.participantes || 0} encuestas contestadas / ${m?.totalAlumnos || 0} alumnos en el grupo`}
+                              style={{
+                                ...styles.matrixCell,
+                                background: 'rgba(255,255,255,0.02)',
+                                color: m?.totalAlumnos > 0 || m?.participantes > 0 ? '#cbd5e1' : 'rgba(148, 163, 184, 0.45)',
+                                fontSize: '0.7rem',
+                                borderLeft: cIdx === 0 ? `2px solid ${cs.border}` : undefined
+                              }}
+                            >
+                              {formatParticipationRatio(m?.participantes, m?.totalAlumnos)}
+                            </td>
+                          );
+                        });
                       })}
                     </tr>
 
