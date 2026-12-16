@@ -2,7 +2,31 @@
 
 ---
 
-## Sesión Activa (13/12/2026 — Casa) — Pruebas Móvil/PC de Encuestas, Métricas `0/N + %` y Palabra de Paso de Departamento
+## Sesión Activa (16/12/2026) — Portal Unificado por Grupo (Opción B) y Apertura Automática al Publicar
+
+### Qué se ha implementado, verificado y desplegado hoy
+1. **Enlace/QR único por grupo con las 3 salvaguardas de privacidad (Opción B, manteniendo también el QR individual por módulo):**
+   - Backend ([functions/index.js](file:///d:/Users/agaray/Desktop/edutrack/functions/index.js), [functions/surveyCrypto.js](file:///d:/Users/agaray/Desktop/edutrack/functions/surveyCrypto.js)):
+     - `getOrCreateGroupSurveyLink`: genera/reutiliza código temporal por `(campanaId, grupoId)` (`G-XXXX-XXXX`) en `encuesta_grupo_accesos` (accesible para cualquier profesor que imparta en ese grupo o Jefatura/Dirección; se purga automáticamente al cerrar/eliminar convocatoria o al cerrarse el último módulo activo del grupo).
+     - `getPublicGroupInfo` y `getGroupPendingSurveys`: comprueba el correo en memoria con `HMAC-SHA256` estrictamente dentro de ese grupo y devuelve **solo** las encuestas pendientes (sin revelar completadas ni distinguir no-matriculado de ya-votado).
+     - **Rate limiting sin IP en claro** en `encuesta_rate_limits` (`HMAC-SHA256(pepper, scope + ip)` con purga diaria automática): margen amplio para NAT de aula (45/min) + límite estricto ante intentos vacíos/inválidos (10 fallos / 2 min en correos y 12 / 5 min en códigos).
+   - Reglas Firestore ([firestore.rules](file:///d:/Users/agaray/Desktop/edutrack/firestore.rules)): `encuesta_grupo_accesos` y `encuesta_rate_limits` con `allow read, write: if false;`.
+   - Portal de alumnado ([src/router/GlobalRouter.jsx](file:///d:/Users/agaray/Desktop/edutrack/src/router/GlobalRouter.jsx), [src/views/student/StudentSurveys.jsx](file:///d:/Users/agaray/Desktop/edutrack/src/views/student/StudentSurveys.jsx)): nueva ruta `/encuestas/g/:groupCode` (y entrada de códigos `G-XXXX-XXXX` en `/encuestas`) con menú de encuestas pendientes encadenadas, mensaje neutro cuando no hay pendientes y borrado automático del correo en RAM al finalizar o pulsar *Salir*.
+   - Vistas docentes ([src/components/surveys/GroupSurveyShareModal.jsx](file:///d:/Users/agaray/Desktop/edutrack/src/components/surveys/GroupSurveyShareModal.jsx), [src/views/profesor/ProfessorSurveys.jsx](file:///d:/Users/agaray/Desktop/edutrack/src/views/profesor/ProfessorSurveys.jsx), [src/views/management/DepartmentSurveys.jsx](file:///d:/Users/agaray/Desktop/edutrack/src/views/management/DepartmentSurveys.jsx)): barra de botones **`Enlace QR · <Grupo>`** en Profesor y en Convocatorias de Jefatura, manteniendo intacto el QR/enlace individual por módulo.
+2. **Apertura automática al publicar (eliminación práctica del estado `Pendiente`):**
+   - Nueva Cloud Function `openCampaignInstancesFromRoster`: abre en lote todas las encuestas pendientes de una convocatoria leyendo el censo anual en Cloud EducaMadrid (lectura deduplicada por grupo con concurrencia controlada). No toca instancias ya abiertas ni votos existentes.
+   - En `DepartmentSurveys.jsx`: al publicar una nueva convocatoria (o añadir módulos nuevos a una abierta) se abren automáticamente con el plazo de auto-cierre elegido (`7`, `14`, `21` o `30` días); botón **`Abrir N sin abrir`** para abrir en 1 clic módulos pendientes heredados (p. ej. los 35 de `1ª Evaluación`); botón directo **`Cerrar`** en cada módulo abierto para que Jefatura cierre rezagados.
+3. **Verificación:** `npm --prefix functions test` (**14/14** pasando), `npx eslint` (**0 errores, 0 warnings**), `npm run build` correcto y despliegue en producción (`firestore:rules`, `functions` y `hosting`).
+
+### Próximo paso inmediato al retomar
+1. Probar en vivo en `https://edutrack-803e0.web.app`:
+   - Pulsar **`Abrir 35 sin abrir`** en `1ª Evaluación` (verificando que las 21 ya abiertas y sus votos quedan intactos).
+   - Probar **`Enlace QR · <Grupo>`** tanto desde Profesor como desde Jefatura y completar una encuesta desde `/encuestas/g/G-XXXX-XXXX`.
+2. Antes de dar por cerrada la campaña de pruebas: vaciar `TEMP_TEST_STUDENT_EMAILS` en `src/config/surveysConfig.js` y `functions/surveyCrypto.js`.
+
+---
+
+## Sesión Anterior (13/12/2026 — Casa) — Pruebas Móvil/PC de Encuestas, Métricas `0/N + %` y Palabra de Paso de Departamento
 
 ### Qué se ha implementado, probado y desplegado hoy
 1. **Scroll y responsive móvil en encuestas y acceso ([StudentSurveys.jsx](file:///d:/curro/web/edutrack/src/views/student/StudentSurveys.jsx), [index.css](file:///d:/curro/web/edutrack/src/styles/index.css), [Login.jsx](file:///d:/curro/web/edutrack/src/views/auth/Login.jsx), [Register.jsx](file:///d:/curro/web/edutrack/src/views/auth/Register.jsx)):**

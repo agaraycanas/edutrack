@@ -5,13 +5,13 @@ import {
   normalizeEmailBatch,
   generatePublicCode,
   normalizePublicCode,
+  generateGroupAccessCode,
+  normalizeGroupAccessCode,
+  isGroupAccessCodeFormat,
+  computeRateLimitKeyHash,
+  evaluateRateLimitWindow,
   generateCampaignSecret,
-  generateGroupSalt,
   computeSurveyEmailHash,
-  computeGroupStudentHash,
-  computeChainedVoteHash,
-  computeEffectiveRosterHashes,
-  diffRosterHashes,
   validateSurveyPayload
 } from './surveyCrypto.js';
 
@@ -61,6 +61,46 @@ test('generatePublicCode y normalizePublicCode mantienen formato XXXX-XXXX', () 
   const code = generatePublicCode();
   assert.match(code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
   assert.equal(normalizePublicCode(code.toLowerCase().replace('-', ' ')), code);
+});
+
+test('generateGroupAccessCode, normalizeGroupAccessCode e isGroupAccessCodeFormat mantienen formato G-XXXX-XXXX', () => {
+  const code = generateGroupAccessCode();
+  assert.match(code, /^G-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  assert.equal(isGroupAccessCodeFormat(code), true);
+  assert.equal(normalizeGroupAccessCode(code.toLowerCase().replace(/-/g, ' ')), code);
+  assert.equal(isGroupAccessCodeFormat('ABCD-2345'), false);
+});
+
+test('computeRateLimitKeyHash oculta la IP con HMAC-SHA256 y separa por ámbito', () => {
+  const h1 = computeRateLimitKeyHash('pepper-secret', 'grp_burst', '192.168.1.10');
+  const h2 = computeRateLimitKeyHash('pepper-secret', 'grp_burst', ' 192.168.1.10 ');
+  const hOtherScope = computeRateLimitKeyHash('pepper-secret', 'grp_miss', '192.168.1.10');
+  const hOtherIp = computeRateLimitKeyHash('pepper-secret', 'grp_burst', '192.168.1.11');
+
+  assert.equal(h1.length, 32);
+  assert.equal(h1, h2);
+  assert.equal(h1.includes('192.168'), false);
+  assert.notEqual(h1, hOtherScope);
+  assert.notEqual(h1, hOtherIp);
+});
+
+test('evaluateRateLimitWindow aplica ventana fija, bloquea al llegar al límite y reinicia al vencer', () => {
+  const start = 1_000_000;
+  const r1 = evaluateRateLimitWindow(null, { nowMs: start, windowMs: 60_000, maxHits: 2 });
+  assert.equal(r1.allowed, true);
+  assert.equal(r1.count, 1);
+
+  const r2 = evaluateRateLimitWindow(r1, { nowMs: start + 10_000, windowMs: 60_000, maxHits: 2 });
+  assert.equal(r2.allowed, true);
+  assert.equal(r2.count, 2);
+
+  const r3 = evaluateRateLimitWindow(r2, { nowMs: start + 20_000, windowMs: 60_000, maxHits: 2 });
+  assert.equal(r3.allowed, false);
+  assert.equal(r3.retryAfterSec, 40);
+
+  const r4 = evaluateRateLimitWindow(r2, { nowMs: start + 61_000, windowMs: 60_000, maxHits: 2 });
+  assert.equal(r4.allowed, true);
+  assert.equal(r4.count, 1);
 });
 
 test('computeSurveyEmailHash es determinista con misma sal e irreproducible con distinta sal o campaña', () => {

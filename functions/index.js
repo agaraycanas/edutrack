@@ -10,6 +10,10 @@ import {
   normalizeStudentEmail,
   normalizeEmailBatch,
   normalizePublicCode,
+  generateGroupAccessCode,
+  normalizeGroupAccessCode,
+  computeRateLimitKeyHash,
+  evaluateRateLimitWindow,
   generateCampaignSecret,
   generateGroupSalt,
   computeSurveyEmailHash,
@@ -255,6 +259,159 @@ function isInstanceExpired(inst) {
   return !Number.isNaN(expMs) && Date.now() > expMs;
 }
 
+// ============================================================================
+// RATE LIMITING PRIVADO (SIN GUARDAR IP EN CLARO) Y ENLACES DE GRUPO
+// ============================================================================
+
+const RATE_LIMIT_CONFIG = {
+  // Permite una clase entera (30-35 alumnos tras el mismo NAT del IES) sin bloqueos
+  groupLookupBurst: { scope: 'grp_burst', windowMs: 60 * 1000, maxHits: 45 },
+  // Frena enumeración de correos inexistentes o ya votados
+  groupLookupMiss: { scope: 'grp_miss', windowMs: 2 * 60 * 1000, maxHits: 10 },
+  verifyBurst: { scope: 'ver_burst', windowMs: 60 * 1000, maxHits: 45 },
+  verifyMiss: { scope: 'ver_miss', windowMs: 2 * 60 * 1000, maxHits: 10 },
+  codeLookupMiss: { scope: 'code_miss', windowMs: 5 * 60 * 1000, maxHits: 12 }
+};
+
+function extractClientIp(request) {
+  const xff = request?.rawRequest?.headers?.['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) {
+    return xff.split(',')[0].trim();
+  }
+  const ip = request?.rawRequest?.ip || request?.rawRequest?.socket?.remoteAddress;
+  return typeof ip === 'string' && ip.trim() ? ip.trim() : 'unknown';
+}
+
+async function checkOrConsumeRateLimit(request, { scope, windowMs, maxHits }, { consume = true } = {}) {
+  let keyHash;
+  try {
+    keyHash = computeRateLimitKeyHash(getHmacPepper(), scope, extractClientIp(request));
+  } catch {
+    return { allowed: true, retryAfterSec: 0 };
+  }
+
+  const ref = db.collection('encuesta_rate_limits').doc(`${scope}__${keyHash}`);
+  const nowMs = Date.now();
+
+  if (!consume) {
+    const snap = await ref.get();
+    if (!snap.exists) return { allowed: true, retryAfterSec: 0 };
+    const evalRes = evaluateRateLimitWindow(snap.data(), { nowMs, windowMs, maxHits });
+    return { allowed: evalRes.allowed, retryAfterSec: evalRes.retryAfterSec };
+  }
+
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const prev = snap.exists ? snap.data() : null;
+    const evalRes = evaluateRateLimitWindow(prev, { nowMs, windowMs, maxHits });
+    if (!evalRes.allowed) {
+      return { allowed: false, retryAfterSec: evalRes.retryAfterSec };
+    }
+    const expiresAt = Timestamp.fromMillis(nowMs + Math.max(windowMs * 2, 3600 * 1000));
+    tx.set(ref, {
+      scope,
+      count: evalRes.count,
+      windowStartMs: evalRes.windowStartMs,
+      expiresAt,
+      updatedAt: FieldValue.serverTimestamp()
+    });
+    return { allowed: true, retryAfterSec: 0 };
+  });
+}
+
+async function assertRateLimitAllowed(request, config, { consume = true } = {}) {
+  const res = await checkOrConsumeRateLimit(request, config, { consume });
+  if (!res.allowed) {
+    throw new HttpsError(
+      'resource-exhausted',
+      `Demasiados intentos desde esta conexión. Espera ${Math.max(5, res.retryAfterSec)} segundos e inténtalo de nuevo.`
+    );
+  }
+}
+
+async function recordRateLimitMiss(request, config) {
+  try {
+    await checkOrConsumeRateLimit(request, config, { consume: true });
+  } catch {
+    // Nunca fallar el flujo principal por error al registrar un contador de rate limit
+  }
+}
+
+function buildGroupAccessDocId(campanaId, grupoId) {
+  return `${String(campanaId || '').trim()}__${String(grupoId || '').trim()}`;
+}
+
+async function ensureGroupAccessCode({
+  campanaId,
+  grupoId,
+  grupoNombre = '',
+  iesId = '',
+  cursoAcademicoId = '',
+  departamento = '',
+  campanaTitulo = ''
+}) {
+  const docId = buildGroupAccessDocId(campanaId, grupoId);
+  const ref = db.collection('encuesta_grupo_accesos').doc(docId);
+
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (snap.exists && snap.data()?.groupCode) {
+      const existing = snap.data();
+      // Actualizar metadatos legibles si han cambiado (p. ej. renombrado de campaña)
+      if (
+        (campanaTitulo && existing.campanaTitulo !== campanaTitulo) ||
+        (grupoNombre && existing.grupoNombre !== grupoNombre)
+      ) {
+        tx.update(ref, {
+          campanaTitulo: campanaTitulo || existing.campanaTitulo || '',
+          grupoNombre: grupoNombre || existing.grupoNombre || '',
+          updatedAt: FieldValue.serverTimestamp()
+        });
+      }
+      return existing.groupCode;
+    }
+
+    const groupCode = generateGroupAccessCode();
+    tx.set(ref, {
+      campanaId,
+      grupoId,
+      grupoNombre: grupoNombre || '',
+      iesId: iesId || '',
+      cursoAcademicoId: cursoAcademicoId || '',
+      departamento: departamento || '',
+      campanaTitulo: campanaTitulo || '',
+      groupCode,
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp()
+    });
+    return groupCode;
+  });
+}
+
+async function cleanupGroupAccessIfNoActiveInstances(campanaId, grupoId) {
+  if (!campanaId || !grupoId) return false;
+  const instSnap = await db
+    .collection('encuesta_instancias')
+    .where('campanaId', '==', campanaId)
+    .get();
+
+  const hasActiveForGroup = instSnap.docs.some((d) => {
+    const data = d.data();
+    if (data.grupoId !== grupoId) return false;
+    return data.estado === 'abierta' || data.estado === 'pendiente';
+  });
+
+  if (!hasActiveForGroup) {
+    const ref = db.collection('encuesta_grupo_accesos').doc(buildGroupAccessDocId(campanaId, grupoId));
+    const snap = await ref.get();
+    if (snap.exists) {
+      await ref.delete();
+      return true;
+    }
+  }
+  return false;
+}
+
 async function syncCampaignStatusAfterInstanceClose(campanaId) {
   if (!campanaId) return;
   const instSnap = await db
@@ -489,6 +646,207 @@ export const openSurveyInstance = onCall({ secrets: ROSTER_SECRETS }, async (req
   };
 });
 
+async function runWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let nextIdx = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIdx < items.length) {
+      const cur = nextIdx;
+      nextIdx += 1;
+      results[cur] = await worker(items[cur], cur);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
+/**
+ * Abre automáticamente en lote las instancias pendientes de una convocatoria leyendo
+ * el censo anual cifrado en Cloud EducaMadrid (deduplicando lecturas por grupo).
+ * Las instancias cuyo grupo aún no tenga censo quedan en 'pendiente' y se devuelven en skippedNoRoster.
+ */
+export const openCampaignInstancesFromRoster = onCall(
+  { secrets: ROSTER_SECRETS, timeoutSeconds: 180, memory: '512MiB' },
+  async (request) => {
+    const { campanaId, instanciaIds = null, expirationDays } = request.data || {};
+    const { campRef, camp } = await assertCanManageCampaign(request, campanaId);
+
+    if (camp.estado === 'cerrada') {
+      throw new HttpsError(
+        'failed-precondition',
+        'Esta convocatoria ya está cerrada y no se pueden abrir nuevas encuestas.'
+      );
+    }
+
+    const instSnap = await db
+      .collection('encuesta_instancias')
+      .where('campanaId', '==', campanaId)
+      .get();
+
+    const filterSet =
+      Array.isArray(instanciaIds) && instanciaIds.length > 0
+        ? new Set(instanciaIds.filter((id) => typeof id === 'string' && id.trim()))
+        : null;
+
+    const allInstances = instSnap.docs.map((d) => ({ id: d.id, ref: d.ref, ...d.data() }));
+    const scopedInstances = filterSet
+      ? allInstances.filter((inst) => filterSet.has(inst.id))
+      : allInstances;
+
+    let alreadyOpenCount = 0;
+    const toOpen = [];
+
+    for (const inst of scopedInstances) {
+      if (inst.estado === 'abierta' && !isInstanceExpired(inst)) {
+        alreadyOpenCount += 1;
+      } else if (inst.estado === 'pendiente') {
+        toOpen.push(inst);
+      }
+    }
+
+    if (toOpen.length === 0) {
+      return {
+        ok: true,
+        campanaId,
+        openedCount: 0,
+        alreadyOpenCount,
+        skippedNoRosterCount: 0,
+        skippedNoRoster: []
+      };
+    }
+
+    const storage = getCloudRosterStorage();
+    const days = Math.min(30, Math.max(1, Number(expirationDays) || DEFAULT_EXPIRATION_DAYS));
+
+    // 1. Leer cada archivo de grupo en Cloud EducaMadrid UNA sola vez (concurrencia controlada)
+    const uniqueGroupKeys = [];
+    const groupKeySet = new Set();
+    for (const inst of toOpen) {
+      if (!inst.cursoAcademicoId || !inst.grupoId) continue;
+      const key = `${inst.cursoAcademicoId}::${inst.grupoId}`;
+      if (!groupKeySet.has(key)) {
+        groupKeySet.add(key);
+        uniqueGroupKeys.push({
+          key,
+          cursoAcademicoId: inst.cursoAcademicoId,
+          grupoId: inst.grupoId
+        });
+      }
+    }
+
+    const groupDataByKey = new Map();
+    await runWithConcurrency(uniqueGroupKeys, 5, async ({ key, cursoAcademicoId, grupoId }) => {
+      try {
+        const res = await storage.readEncryptedJson(buildGroupRosterPath(cursoAcademicoId, grupoId));
+        if (res.exists && res.data?.groupSalt) {
+          groupDataByKey.set(key, res.data);
+        }
+      } catch (err) {
+        console.error(`Error leyendo censo del grupo ${grupoId} al abrir convocatoria:`, err?.message || err);
+      }
+    });
+
+    // 2. Leer overrides por impartición en Cloud EducaMadrid (solo para instancias cuyo grupo existe)
+    const impCandidates = toOpen.filter(
+      (inst) =>
+        inst.cursoAcademicoId &&
+        inst.grupoId &&
+        inst.imparticionId &&
+        groupDataByKey.has(`${inst.cursoAcademicoId}::${inst.grupoId}`)
+    );
+
+    const impDataById = new Map();
+    await runWithConcurrency(impCandidates, 5, async (inst) => {
+      try {
+        const res = await storage.readEncryptedJson(
+          buildImparticionRosterPath(inst.cursoAcademicoId, inst.imparticionId)
+        );
+        if (res.exists && res.data) {
+          impDataById.set(inst.imparticionId, res.data);
+        }
+      } catch (err) {
+        console.error(
+          `Error leyendo censo de impartición ${inst.imparticionId} al abrir convocatoria:`,
+          err?.message || err
+        );
+      }
+    });
+
+    // 3. Generar hashes encadenados y marcar cada instancia como 'abierta'
+    let openedCount = 0;
+    const skippedNoRoster = [];
+
+    await runWithConcurrency(toOpen, 6, async (inst) => {
+      const gKey = `${inst.cursoAcademicoId || ''}::${inst.grupoId || ''}`;
+      const groupData = groupDataByKey.get(gKey);
+      const impData = inst.imparticionId ? impDataById.get(inst.imparticionId) : null;
+
+      if (!groupData?.groupSalt) {
+        skippedNoRoster.push({
+          id: inst.id,
+          grupoNombre: inst.grupoNombre || '',
+          asignaturaSigla: inst.asignaturaSigla || inst.asignaturaNombre || ''
+        });
+        return;
+      }
+
+      const effectiveHashes = computeEffectiveRosterHashes(
+        groupData.studentHashes || [],
+        impData?.excludedHashes || [],
+        impData?.extraHashes || []
+      );
+
+      if (effectiveHashes.length === 0) {
+        skippedNoRoster.push({
+          id: inst.id,
+          grupoNombre: inst.grupoNombre || '',
+          asignaturaSigla: inst.asignaturaSigla || inst.asignaturaNombre || ''
+        });
+        return;
+      }
+
+      const { publicCode, expiresAt, count } = await writeWhitelistHashes({
+        instanciaId: inst.id,
+        campanaId,
+        iesId: inst.iesId || camp.iesId || '',
+        groupHashes: effectiveHashes,
+        groupSalt: groupData.groupSalt,
+        expirationDays: days
+      });
+
+      await inst.ref.update({
+        estado: 'abierta',
+        publicCode,
+        totalAlumnosSnapshot: count,
+        openedFromRoster: true,
+        openedAt: FieldValue.serverTimestamp(),
+        expiresAt,
+        privacyPurged: false,
+        purgedAt: null,
+        updatedAt: FieldValue.serverTimestamp()
+      });
+
+      openedCount += 1;
+    });
+
+    if (openedCount > 0 || alreadyOpenCount > 0) {
+      await campRef.update({
+        estado: 'abierta',
+        updatedAt: FieldValue.serverTimestamp()
+      });
+    }
+
+    return {
+      ok: true,
+      campanaId,
+      openedCount,
+      alreadyOpenCount,
+      skippedNoRosterCount: skippedNoRoster.length,
+      skippedNoRoster
+    };
+  }
+);
+
 /**
  * Rehabilita el voto de un alumno (p. ej. si un compañero quemó su correo)
  * o, si addIfMissing=true, incorpora su hash a la lista blanca abierta.
@@ -710,7 +1068,10 @@ export const closeAndPurgeSurveyInstance = onCall(async (request) => {
     updatedAt: FieldValue.serverTimestamp()
   });
 
-  await syncCampaignStatusAfterInstanceClose(inst.campanaId);
+  await Promise.all([
+    syncCampaignStatusAfterInstanceClose(inst.campanaId),
+    cleanupGroupAccessIfNoActiveInstances(inst.campanaId, inst.grupoId)
+  ]);
 
   return {
     ok: true,
@@ -754,11 +1115,16 @@ export const closeAndPurgeCampaign = onCall(async (request) => {
     await batch.commit();
   }
 
-  await campRef.update({
-    estado: 'cerrada',
-    closedAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp()
-  });
+  await Promise.all([
+    campRef.update({
+      estado: 'cerrada',
+      closedAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp()
+    }),
+    deleteQueryInBatches(
+      db.collection('encuesta_grupo_accesos').where('campanaId', '==', campanaId)
+    )
+  ]);
 
   return {
     ok: true,
@@ -784,6 +1150,7 @@ export const deleteCampaignSecure = onCall(async (request) => {
     ),
     deleteQueryInBatches(db.collection('encuesta_hashes').where('campanaId', '==', campanaId)),
     deleteQueryInBatches(db.collection('encuesta_secretos').where('campanaId', '==', campanaId)),
+    deleteQueryInBatches(db.collection('encuesta_grupo_accesos').where('campanaId', '==', campanaId)),
     deleteQueryInBatches(
       db.collection('encuesta_participaciones').where('campanaId', '==', campanaId)
     )
@@ -791,6 +1158,107 @@ export const deleteCampaignSecure = onCall(async (request) => {
 
   await campRef.delete();
   return { ok: true, campanaId };
+});
+
+/**
+ * Obtiene o crea el enlace/código QR compartido de un grupo para una convocatoria (Opción B).
+ * Accesible para cualquier profesor que imparta al menos un módulo en ese grupo o para Jefatura/Dirección.
+ */
+export const getOrCreateGroupSurveyLink = onCall(async (request) => {
+  const { campanaId, grupoId } = request.data || {};
+  if (!campanaId || typeof campanaId !== 'string' || !grupoId || typeof grupoId !== 'string') {
+    throw new HttpsError('invalid-argument', 'Faltan campanaId o grupoId.');
+  }
+
+  const caller = await getCallerProfile(request);
+  const campSnap = await db.collection('encuesta_campanas').doc(campanaId).get();
+  if (!campSnap.exists) {
+    throw new HttpsError('not-found', 'La convocatoria indicada no existe.');
+  }
+  const camp = campSnap.data();
+
+  if (camp.estado === 'cerrada') {
+    throw new HttpsError(
+      'failed-precondition',
+      'Esta convocatoria ya está cerrada y no admite nuevos enlaces de acceso.'
+    );
+  }
+
+  const instSnap = await db
+    .collection('encuesta_instancias')
+    .where('campanaId', '==', campanaId)
+    .get();
+
+  const groupInstances = instSnap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .filter((inst) => inst.grupoId === grupoId);
+
+  if (groupInstances.length === 0) {
+    throw new HttpsError(
+      'not-found',
+      'No existen encuestas para este grupo en la convocatoria seleccionada.'
+    );
+  }
+
+  const isMgr = isManagerForScope(caller.activeRoles, camp.iesId, camp.departamento);
+  let teachesGroup = groupInstances.some((inst) => inst.profesorId === caller.uid);
+
+  if (!isMgr && !teachesGroup && camp.cursoAcademicoId) {
+    const impSnap = await db
+      .collection('ies_imparticiones')
+      .where('usuarioId', '==', caller.uid)
+      .get();
+    teachesGroup = impSnap.docs.some((d) => {
+      const imp = d.data();
+      return imp.cursoAcademicoId === camp.cursoAcademicoId && imp.grupoId === grupoId;
+    });
+  }
+
+  if (!isMgr && !teachesGroup) {
+    throw new HttpsError(
+      'permission-denied',
+      'Solo el profesorado que imparte clase en este grupo o un responsable puede obtener su enlace QR.'
+    );
+  }
+
+  const grupoNombre = groupInstances[0]?.grupoNombre || '';
+  const groupCode = await ensureGroupAccessCode({
+    campanaId,
+    grupoId,
+    grupoNombre,
+    iesId: camp.iesId || groupInstances[0]?.iesId || '',
+    cursoAcademicoId: camp.cursoAcademicoId || groupInstances[0]?.cursoAcademicoId || '',
+    departamento: camp.departamento || groupInstances[0]?.departamento || '',
+    campanaTitulo: camp.titulo || groupInstances[0]?.campanaTitulo || ''
+  });
+
+  const openInstances = groupInstances
+    .filter((inst) => inst.estado === 'abierta' && !isInstanceExpired(inst))
+    .map((inst) => ({
+      id: inst.id,
+      asignaturaSigla: inst.asignaturaSigla || '',
+      asignaturaNombre: inst.asignaturaNombre || '',
+      profesorNombre: inst.profesorNombre || ''
+    }))
+    .sort((a, b) =>
+      (a.asignaturaSigla || a.asignaturaNombre).localeCompare(
+        b.asignaturaSigla || b.asignaturaNombre,
+        'es'
+      )
+    );
+
+  return {
+    ok: true,
+    groupCode,
+    campanaId,
+    campanaTitulo: camp.titulo || groupInstances[0]?.campanaTitulo || '',
+    cursoAcademicoLabel: camp.cursoAcademicoLabel || groupInstances[0]?.cursoAcademicoLabel || '',
+    grupoId,
+    grupoNombre,
+    openInstancesCount: openInstances.length,
+    totalInstancesCount: groupInstances.length,
+    openInstances
+  };
 });
 
 // ============================================================================
@@ -801,7 +1269,8 @@ export const deleteCampaignSecure = onCall(async (request) => {
  * Devuelve únicamente la información pública de una encuesta por instanciaId o código corto.
  * No expone censos, secretos ni hashes.
  */
-export const getPublicSurveyInfo = onCall(async (request) => {
+export const getPublicSurveyInfo = onCall({ secrets: PEPPER_SECRETS }, async (request) => {
+  await assertRateLimitAllowed(request, RATE_LIMIT_CONFIG.codeLookupMiss, { consume: false });
   const { instanciaId, publicCode } = request.data || {};
 
   let instDoc = null;
@@ -820,6 +1289,7 @@ export const getPublicSurveyInfo = onCall(async (request) => {
   }
 
   if (!instDoc) {
+    await recordRateLimitMiss(request, RATE_LIMIT_CONFIG.codeLookupMiss);
     throw new HttpsError(
       'not-found',
       'No se encontró ninguna encuesta con ese enlace o código. Comprueba el código con tu profesor/a.'
@@ -856,10 +1326,231 @@ export const getPublicSurveyInfo = onCall(async (request) => {
 });
 
 /**
+ * Devuelve únicamente la información pública mínima de un portal de grupo por groupCode (G-XXXX-XXXX).
+ * No expone módulos, profesores ni listados antes de comprobar acceso.
+ */
+export const getPublicGroupInfo = onCall({ secrets: PEPPER_SECRETS }, async (request) => {
+  await assertRateLimitAllowed(request, RATE_LIMIT_CONFIG.codeLookupMiss, { consume: false });
+  const { groupCode } = request.data || {};
+
+  const normalized = normalizeGroupAccessCode(groupCode);
+  if (!normalized) {
+    await recordRateLimitMiss(request, RATE_LIMIT_CONFIG.codeLookupMiss);
+    throw new HttpsError(
+      'not-found',
+      'No se encontró ningún enlace de grupo con ese código. Comprueba el código con tu profesor/a.'
+    );
+  }
+
+  const accessSnap = await db
+    .collection('encuesta_grupo_accesos')
+    .where('groupCode', '==', normalized)
+    .limit(1)
+    .get();
+
+  if (accessSnap.empty) {
+    await recordRateLimitMiss(request, RATE_LIMIT_CONFIG.codeLookupMiss);
+    throw new HttpsError(
+      'not-found',
+      'No se encontró ningún enlace de grupo activo con ese código.'
+    );
+  }
+
+  const access = accessSnap.docs[0].data();
+  const [campSnap, instSnap] = await Promise.all([
+    db.collection('encuesta_campanas').doc(access.campanaId).get(),
+    db.collection('encuesta_instancias').where('campanaId', '==', access.campanaId).get()
+  ]);
+
+  const camp = campSnap.exists ? campSnap.data() : null;
+  const groupInsts = instSnap.docs
+    .map((d) => d.data())
+    .filter((i) => i.grupoId === access.grupoId);
+
+  const hasNonClosed = groupInsts.some(
+    (i) => (i.estado === 'abierta' && !isInstanceExpired(i)) || i.estado === 'pendiente'
+  );
+  const isClosed = !camp || camp.estado === 'cerrada' || !hasNonClosed;
+
+  return {
+    ok: true,
+    group: {
+      groupCode: access.groupCode,
+      campanaTitulo: camp?.titulo || access.campanaTitulo || 'Encuesta de Calidad',
+      cursoAcademicoLabel: camp?.cursoAcademicoLabel || '',
+      grupoNombre: access.grupoNombre || '',
+      estado: isClosed ? 'cerrada' : 'abierta'
+    }
+  };
+});
+
+/**
+ * Comprueba en memoria (sin guardar ni loguear el correo) qué encuestas abiertas de ESE grupo
+ * tiene pendientes de responder el alumno.
+ * Salvaguardas de privacidad aplicadas:
+ * 1. Aislamiento estricto a (campanaId, grupoId) del código de grupo.
+ * 2. Sin fugas de estado: solo devuelve pendientes (nunca completadas ni distingue no-matriculado de ya-votado).
+ * 3. Rate limiting por IP hasheada (burst apto para NAT de aula + límite estricto de fallos/vacíos).
+ */
+export const getGroupPendingSurveys = onCall({ secrets: PEPPER_SECRETS }, async (request) => {
+  await assertRateLimitAllowed(request, RATE_LIMIT_CONFIG.groupLookupBurst, { consume: true });
+  await assertRateLimitAllowed(request, RATE_LIMIT_CONFIG.groupLookupMiss, { consume: false });
+
+  const { groupCode, email } = request.data || {};
+  const normalizedCode = normalizeGroupAccessCode(groupCode);
+  if (!normalizedCode) {
+    await recordRateLimitMiss(request, RATE_LIMIT_CONFIG.codeLookupMiss);
+    return {
+      ok: false,
+      reason: 'closed',
+      message: 'Este enlace de grupo ya no está activo o ha sido cerrado.'
+    };
+  }
+
+  const { email: cleanEmail, error } = normalizeStudentEmail(email);
+  if (error || !cleanEmail) {
+    return { ok: false, reason: 'invalid_email', message: error || 'Correo no válido.' };
+  }
+
+  const accessSnap = await db
+    .collection('encuesta_grupo_accesos')
+    .where('groupCode', '==', normalizedCode)
+    .limit(1)
+    .get();
+
+  if (accessSnap.empty) {
+    await recordRateLimitMiss(request, RATE_LIMIT_CONFIG.codeLookupMiss);
+    return {
+      ok: false,
+      reason: 'closed',
+      message: 'Este enlace de grupo ya no está activo o ha sido cerrado.'
+    };
+  }
+
+  const access = accessSnap.docs[0].data();
+  const [campSnap, instSnap] = await Promise.all([
+    db.collection('encuesta_campanas').doc(access.campanaId).get(),
+    db.collection('encuesta_instancias').where('campanaId', '==', access.campanaId).get()
+  ]);
+
+  if (!campSnap.exists || campSnap.data()?.estado === 'cerrada') {
+    return {
+      ok: false,
+      reason: 'closed',
+      message: 'Esta convocatoria ya ha sido cerrada.'
+    };
+  }
+
+  const openGroupInstances = instSnap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .filter(
+      (inst) =>
+        inst.grupoId === access.grupoId &&
+        inst.estado === 'abierta' &&
+        !isInstanceExpired(inst)
+    );
+
+  if (openGroupInstances.length === 0) {
+    return { ok: true, pendingSurveys: [], templatesById: {} };
+  }
+
+  // Leer en paralelo los secretos efímeros de las instancias abiertas de este grupo
+  const secretRefs = openGroupInstances.map((inst) =>
+    db.collection('encuesta_secretos').doc(inst.id)
+  );
+  const secretSnaps = await db.getAll(...secretRefs);
+
+  const candidatePairs = [];
+  for (let i = 0; i < openGroupInstances.length; i += 1) {
+    const inst = openGroupInstances[i];
+    const secSnap = secretSnaps[i];
+    if (!secSnap.exists) continue;
+    try {
+      const hash = computeInstanceEmailHash(secSnap.data(), cleanEmail);
+      candidatePairs.push({
+        inst,
+        hashRef: db.collection('encuesta_hashes').doc(`${inst.id}__${hash}`)
+      });
+    } catch {
+      // Ignorar instancias con secreto incompleto sin exponer detalles
+    }
+  }
+
+  if (candidatePairs.length === 0) {
+    return { ok: true, pendingSurveys: [], templatesById: {} };
+  }
+
+  const hashSnaps = await db.getAll(...candidatePairs.map((p) => p.hashRef));
+  const pendingInstances = [];
+
+  for (let i = 0; i < candidatePairs.length; i += 1) {
+    const hSnap = hashSnaps[i];
+    if (hSnap.exists && hSnap.data()?.quemado === false) {
+      pendingInstances.push(candidatePairs[i].inst);
+    }
+  }
+
+  // Salvaguarda 1 y 2: si no hay pendientes, registrar intento vacío (anti-enumeración)
+  // y devolver respuesta neutra idéntica tanto para no-matriculados como para quien ya votó todo.
+  if (pendingInstances.length === 0) {
+    await recordRateLimitMiss(request, RATE_LIMIT_CONFIG.groupLookupMiss);
+    return { ok: true, pendingSurveys: [], templatesById: {} };
+  }
+
+  // Cargar plantillas distintas necesarias en una sola lectura por lotes
+  const uniqueTplIds = [
+    ...new Set(
+      pendingInstances
+        .map((inst) => inst.plantillaId)
+        .filter((id) => typeof id === 'string' && id.trim())
+    )
+  ];
+  const templatesById = {};
+  if (uniqueTplIds.length > 0) {
+    const tplSnaps = await db.getAll(
+      ...uniqueTplIds.map((id) => db.collection('encuesta_plantillas').doc(id))
+    );
+    tplSnaps.forEach((snap) => {
+      if (snap.exists) {
+        templatesById[snap.id] = { id: snap.id, ...snap.data() };
+      }
+    });
+  }
+
+  const pendingSurveys = pendingInstances
+    .map((inst) => ({
+      id: inst.id,
+      campanaTitulo: inst.campanaTitulo || access.campanaTitulo || 'Encuesta de Calidad',
+      cursoAcademicoLabel: inst.cursoAcademicoLabel || campSnap.data()?.cursoAcademicoLabel || '',
+      asignaturaNombre: inst.asignaturaNombre || '',
+      asignaturaSigla: inst.asignaturaSigla || '',
+      grupoNombre: inst.grupoNombre || access.grupoNombre || '',
+      profesorNombre: inst.profesorNombre || '',
+      estado: 'abierta',
+      plantillaId: inst.plantillaId || 'estandar_calidad_docente'
+    }))
+    .sort((a, b) =>
+      (a.asignaturaSigla || a.asignaturaNombre).localeCompare(
+        b.asignaturaSigla || b.asignaturaNombre,
+        'es'
+      )
+    );
+
+  return {
+    ok: true,
+    pendingSurveys,
+    templatesById
+  };
+});
+
+/**
  * Comprueba en memoria si el correo introducido pertenece a la lista blanca temporal
  * y no ha votado todavía. Nunca guarda ni loguea el correo.
  */
 export const verifySurveyAccess = onCall({ secrets: PEPPER_SECRETS }, async (request) => {
+  await assertRateLimitAllowed(request, RATE_LIMIT_CONFIG.verifyBurst, { consume: true });
+  await assertRateLimitAllowed(request, RATE_LIMIT_CONFIG.verifyMiss, { consume: false });
+
   const { instanciaId, email } = request.data || {};
   if (!instanciaId || typeof instanciaId !== 'string') {
     throw new HttpsError('invalid-argument', 'Falta el identificador de la encuesta.');
@@ -893,6 +1584,7 @@ export const verifySurveyAccess = onCall({ secrets: PEPPER_SECRETS }, async (req
   const hashSnap = await db.collection('encuesta_hashes').doc(`${instanciaId}__${hash}`).get();
 
   if (!hashSnap.exists) {
+    await recordRateLimitMiss(request, RATE_LIMIT_CONFIG.verifyMiss);
     return {
       ok: false,
       reason: 'not_in_list',
@@ -1044,6 +1736,11 @@ export const autoPurgeExpiredSurveys = onSchedule(
   },
   async () => {
   const now = Timestamp.now();
+  // Limpiar contadores caducados de rate limiting (minimización de datos)
+  await deleteQueryInBatches(
+    db.collection('encuesta_rate_limits').where('expiresAt', '<=', now)
+  );
+
   const expiredSnap = await db
     .collection('encuesta_instancias')
     .where('estado', '==', 'abierta')
@@ -1053,6 +1750,7 @@ export const autoPurgeExpiredSurveys = onSchedule(
   if (expiredSnap.empty) return;
 
   const affectedCampaigns = new Set();
+  const affectedGroups = new Map();
 
   for (const docSnap of expiredSnap.docs) {
     const inst = docSnap.data();
@@ -1066,10 +1764,20 @@ export const autoPurgeExpiredSurveys = onSchedule(
       updatedAt: FieldValue.serverTimestamp()
     });
     if (inst.campanaId) affectedCampaigns.add(inst.campanaId);
+    if (inst.campanaId && inst.grupoId) {
+      affectedGroups.set(`${inst.campanaId}__${inst.grupoId}`, {
+        campanaId: inst.campanaId,
+        grupoId: inst.grupoId
+      });
+    }
   }
 
   for (const campanaId of affectedCampaigns) {
     await syncCampaignStatusAfterInstanceClose(campanaId);
+  }
+
+  for (const { campanaId, grupoId } of affectedGroups.values()) {
+    await cleanupGroupAccessIfNoActiveInstances(campanaId, grupoId);
   }
 });
 

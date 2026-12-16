@@ -36,6 +36,7 @@ import {
   getScoreHeatmapStyle
 } from '../../utils/surveyMetrics';
 import SurveyManageModal from '../../components/surveys/SurveyManageModal';
+import GroupSurveyShareModal from '../../components/surveys/GroupSurveyShareModal';
 import { PrivacyCryptoFooter } from '../../components/surveys/PrivacyCryptoModal';
 import { getRosterSummary } from '../../services/rosterService';
 
@@ -90,6 +91,13 @@ export default function ProfessorSurveys() {
     isOpen: false,
     instance: null,
     initialMode: null
+  });
+  const [groupShareModal, setGroupShareModal] = useState({
+    isOpen: false,
+    campanaId: '',
+    campanaTitulo: '',
+    grupoId: '',
+    grupoNombre: ''
   });
 
   const template = DEFAULT_SURVEY_TEMPLATE;
@@ -401,6 +409,34 @@ export default function ProfessorSurveys() {
       .sort((a, b) => (Number(a.campanaOrden) || 0) - (Number(b.campanaOrden) || 0));
   }, [selectedAssignment, instances]);
 
+  // Grupos en los que imparte el profesor para mostrar botones de "Enlace QR" por grupo (Opción B)
+  const groupQrByCampaign = useMemo(() => {
+    const targetCampaigns =
+      selectedView === 'FINAL'
+        ? campaigns.filter((c) => c.estado !== 'cerrada')
+        : campaigns.filter((c) => c.id === selectedView && c.estado !== 'cerrada');
+
+    return targetCampaigns
+      .map((camp) => {
+        const groupMap = new Map();
+        instances
+          .filter((inst) => inst.campanaId === camp.id && inst.grupoId)
+          .forEach((inst) => {
+            if (!groupMap.has(inst.grupoId)) {
+              groupMap.set(inst.grupoId, {
+                grupoId: inst.grupoId,
+                grupoNombre: inst.grupoNombre || 'Grupo'
+              });
+            }
+          });
+        const groups = Array.from(groupMap.values()).sort((a, b) =>
+          a.grupoNombre.localeCompare(b.grupoNombre, 'es', { numeric: true })
+        );
+        return { campaign: camp, groups };
+      })
+      .filter((entry) => entry.groups.length > 0);
+  }, [campaigns, instances, selectedView]);
+
   // Comentarios abiertos privados del módulo seleccionado, ordenados alfabéticamente para NO revelar orden cronológico
   const selectedOpenCommentsByQuestion = useMemo(() => {
     if (!selectedAssignment) return {};
@@ -576,12 +612,78 @@ export default function ProfessorSurveys() {
                   {camp.estado === 'abierta'
                     ? 'Abierta'
                     : camp.estado === 'pendiente'
-                    ? 'Pendiente'
+                    ? 'Sin abrir'
                     : 'Cerrada'}
                 </span>
               </button>
             ))}
           </div>
+
+          {/* Botones de Enlace QR por grupo (Opción B: un solo enlace por grupo) */}
+          {groupQrByCampaign.length > 0 && (
+            <div
+              className="glass-panel"
+              style={{
+                padding: '0.85rem 1.1rem',
+                borderRadius: '14px',
+                marginBottom: '1.15rem',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.6rem',
+                borderColor: 'rgba(99, 102, 241, 0.25)'
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem' }}>
+                <span style={{ fontSize: '0.82rem', fontWeight: '700', color: '#c7d2fe', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <Users size={14} /> Enlaces QR por grupo (todos los módulos abiertos del grupo)
+                </span>
+                <span style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
+                  Comparte 1 enlace para todo el grupo o usa «QR / Enlace» en cada módulo abajo
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                {groupQrByCampaign.map(({ campaign, groups }) => (
+                  <div
+                    key={campaign.id}
+                    style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}
+                  >
+                    <span className="badge" style={{ fontSize: '0.72rem', background: 'rgba(99, 102, 241, 0.14)', color: '#c7d2fe', borderColor: 'rgba(99, 102, 241, 0.3)' }}>
+                      {campaign.titulo}
+                    </span>
+                    {groups.map((grp) => (
+                      <button
+                        key={`${campaign.id}__${grp.grupoId}`}
+                        type="button"
+                        className="btn-secondary"
+                        style={{
+                          padding: '0.38rem 0.78rem',
+                          fontSize: '0.8rem',
+                          gap: '6px',
+                          borderColor: 'rgba(99, 102, 241, 0.35)',
+                          background: 'rgba(99, 102, 241, 0.1)',
+                          color: '#e0e7ff'
+                        }}
+                        title={`Abrir enlace y código QR compartido para todos los módulos abiertos de ${grp.grupoNombre} (${campaign.titulo})`}
+                        onClick={() =>
+                          setGroupShareModal({
+                            isOpen: true,
+                            campanaId: campaign.id,
+                            campanaTitulo: campaign.titulo,
+                            grupoId: grp.grupoId,
+                            grupoNombre: grp.grupoNombre
+                          })
+                        }
+                      >
+                        <QrCode size={14} />
+                        Enlace QR · {grp.grupoNombre}
+                      </button>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Tarjetas selector de módulos del profesor */}
           <div style={styles.modulesStrip}>
@@ -660,7 +762,7 @@ export default function ProfessorSurveys() {
                       <SlidersHorizontal size={14} /> Gestión de encuestas de {selectedAssignment.asignaturaSigla} ({selectedAssignment.grupoNombre})
                     </span>
                     <span style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
-                      Lista blanca efímera de hashes · Sin censo permanente
+                      Censo cifrado en Cloud EducaMadrid · Purga automática al cerrar
                     </span>
                   </div>
 
@@ -705,7 +807,7 @@ export default function ProfessorSurveys() {
                                 }}
                               >
                                 {isOpenInst ? <Unlock size={11} /> : <Lock size={11} />}
-                                {isOpenInst ? 'Abierta' : isClosedInst ? 'Cerrada y purgada' : 'Pendiente de abrir'}
+                                {isOpenInst ? 'Abierta' : isClosedInst ? 'Cerrada y purgada' : 'Sin abrir (sin censo)'}
                               </span>
                               <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                                 {inst.respuestasCount || 0}
@@ -1024,6 +1126,23 @@ export default function ProfessorSurveys() {
         initialMode={manageModal.initialMode}
         staffEmailsSet={staffEmailsSet}
         onUpdated={loadProfessorData}
+      />
+
+      <GroupSurveyShareModal
+        isOpen={groupShareModal.isOpen}
+        onClose={() =>
+          setGroupShareModal({
+            isOpen: false,
+            campanaId: '',
+            campanaTitulo: '',
+            grupoId: '',
+            grupoNombre: ''
+          })
+        }
+        campanaId={groupShareModal.campanaId}
+        campanaTitulo={groupShareModal.campanaTitulo}
+        grupoId={groupShareModal.grupoId}
+        grupoNombre={groupShareModal.grupoNombre}
       />
     </div>
   );

@@ -30,12 +30,15 @@ import {
   ChevronDown,
   ChevronUp,
   SlidersHorizontal,
-  RefreshCw
+  RefreshCw,
+  QrCode
 } from 'lucide-react';
 import Modal from '../../components/common/Modal';
 import SurveyManageModal from '../../components/surveys/SurveyManageModal';
+import GroupSurveyShareModal from '../../components/surveys/GroupSurveyShareModal';
 import { PrivacyCryptoFooter } from '../../components/surveys/PrivacyCryptoModal';
 import {
+  openCampaignInstancesFromRoster,
   closeAndPurgeCampaign,
   deleteCampaignSecure
 } from '../../services/surveyService';
@@ -121,6 +124,13 @@ export default function DepartmentSurveys() {
     instance: null,
     initialMode: null
   });
+  const [groupShareModal, setGroupShareModal] = useState({
+    isOpen: false,
+    campanaId: '',
+    campanaTitulo: '',
+    grupoId: '',
+    grupoNombre: ''
+  });
 
   // Controles de la matriz
   const [selectedMatrixView, setSelectedMatrixView] = useState('FINAL'); // 'FINAL' | campanaId
@@ -137,9 +147,11 @@ export default function DepartmentSurveys() {
     editingCampaign: null,
     titulo: '1ª Evaluación',
     plantillaId: DEFAULT_TEMPLATE_ID,
+    expirationDays: 14,
     selectedImpIds: new Set(),
     lockedImpIds: new Set()
   });
+  const [openingCampId, setOpeningCampId] = useState(null);
 
   // Modal confirmar cierre/reapertura/eliminación de convocatoria
   const [campaignActionModal, setCampaignActionModal] = useState({
@@ -483,6 +495,7 @@ export default function DepartmentSurveys() {
       editingCampaign: null,
       titulo: defaultTitle,
       plantillaId: activeTemplate.id || DEFAULT_TEMPLATE_ID,
+      expirationDays: 14,
       selectedImpIds: new Set(assignments.map((a) => a.id)),
       lockedImpIds: new Set()
     });
@@ -502,6 +515,7 @@ export default function DepartmentSurveys() {
       editingCampaign: camp,
       titulo: camp.titulo || '',
       plantillaId: camp.plantillaId || activeTemplate.id || DEFAULT_TEMPLATE_ID,
+      expirationDays: 14,
       selectedImpIds: selectedIds,
       lockedImpIds: lockedIds
     });
@@ -573,11 +587,14 @@ export default function DepartmentSurveys() {
           }
         });
 
+        const addedInstIds = [];
         toAdd.forEach((assign) => {
           const profObj = professorsMap[assign.usuarioId];
+          const newInstRef = doc(collection(db, 'encuesta_instancias'));
+          addedInstIds.push(newInstRef.id);
           ops.push({
             kind: 'set',
-            ref: doc(collection(db, 'encuesta_instancias')),
+            ref: newInstRef,
             data: {
               iesId: activeIesId,
               cursoAcademicoId: selectedYearId,
@@ -632,13 +649,32 @@ export default function DepartmentSurveys() {
           await batch.commit();
         }
 
+        let openSummary = '';
+        if (addedInstIds.length > 0 && editing.estado !== 'cerrada') {
+          try {
+            const openRes = await openCampaignInstancesFromRoster({
+              campanaId: editing.id,
+              instanciaIds: addedInstIds,
+              expirationDays: publishModal.expirationDays
+            });
+            if (openRes.skippedNoRosterCount > 0) {
+              openSummary = ` · ${openRes.openedCount} abiertos y ${openRes.skippedNoRosterCount} sin censo`;
+            } else if (openRes.openedCount > 0) {
+              openSummary = ` · ${openRes.openedCount} abiertos automáticamente`;
+            }
+          } catch (openErr) {
+            console.error('Error abriendo nuevos módulos añadidos:', openErr);
+            openSummary = ' · revisa la apertura de los módulos añadidos';
+          }
+        }
+
         const changes = [];
         if (toAdd.length > 0) changes.push(`+${toAdd.length} añadidos`);
         if (toRemove.length > 0) changes.push(`-${toRemove.length} quitados`);
         setPublishModal((p) => ({ ...p, isOpen: false, editingCampaign: null }));
         showToast(
           changes.length > 0
-            ? `Convocatoria "${titulo}" actualizada (${changes.join(', ')}).`
+            ? `Convocatoria "${titulo}" actualizada (${changes.join(', ')}${openSummary}).`
             : `Convocatoria "${titulo}" actualizada.`
         );
         await loadDepartmentSurveyData();
@@ -716,20 +752,70 @@ export default function DepartmentSurveys() {
         await batch.commit();
       }
 
+      // 3. Abrir automáticamente todos los módulos desde el censo anual en Cloud EducaMadrid
+      const openRes = await openCampaignInstancesFromRoster({
+        campanaId: campRef.id,
+        expirationDays: publishModal.expirationDays
+      });
+
       setPublishModal((p) => ({ ...p, isOpen: false, editingCampaign: null }));
-      showToast(
-        `Convocatoria "${titulo}" creada con ${selectedAssigns.length} ${
-          selectedAssigns.length === 1 ? 'módulo' : 'módulos'
-        } pendientes de abrir con lista blanca efímera.`
-      );
+      if (openRes.skippedNoRosterCount > 0) {
+        const missingGroups = [
+          ...new Set((openRes.skippedNoRoster || []).map((s) => s.grupoNombre).filter(Boolean))
+        ];
+        showToast(
+          `Convocatoria "${titulo}" publicada: ${openRes.openedCount} abiertos y ${openRes.skippedNoRosterCount} sin censo (${missingGroups.join(', ')}). Cárgalos en Alumnado y pulsa «Abrir sin abrir».`,
+          'error'
+        );
+      } else {
+        showToast(
+          `Convocatoria "${titulo}" publicada y abierta automáticamente (${openRes.openedCount} ${
+            openRes.openedCount === 1 ? 'módulo abierto' : 'módulos abiertos'
+          } desde Cloud EducaMadrid).`
+        );
+      }
       setExpandedCampIds((prev) => new Set([...prev, campRef.id]));
       await loadDepartmentSurveyData();
       setActiveTab('convocatorias');
     } catch (err) {
       console.error('Error guardando convocatoria:', err);
-      showToast('No se pudo guardar la convocatoria.', 'error');
+      showToast(err.message || 'No se pudo guardar o abrir la convocatoria.', 'error');
     } finally {
       setIsProcessing(false);
+    }
+  };
+
+  // --- ABRIR EN LOTE INSTANCIAS QUE QUEDARAN PENDIENTES / SIN CENSO ---
+
+  const handleOpenPendingCampaignInstances = async (camp) => {
+    if (!camp?.id) return;
+    setOpeningCampId(camp.id);
+    try {
+      const res = await openCampaignInstancesFromRoster({
+        campanaId: camp.id,
+        expirationDays: 14
+      });
+      if (res.skippedNoRosterCount > 0) {
+        const missingGroups = [
+          ...new Set((res.skippedNoRoster || []).map((s) => s.grupoNombre).filter(Boolean))
+        ];
+        showToast(
+          `${res.openedCount} módulos abiertos desde el censo; ${res.skippedNoRosterCount} siguen sin censo en Cloud EducaMadrid (${missingGroups.join(', ')}).`,
+          res.openedCount > 0 ? 'success' : 'error'
+        );
+      } else {
+        showToast(
+          `¡Listo! Se han abierto automáticamente ${res.openedCount} ${
+            res.openedCount === 1 ? 'módulo' : 'módulos'
+          } de "${camp.titulo}" desde Cloud EducaMadrid.`
+        );
+      }
+      await loadDepartmentSurveyData();
+    } catch (err) {
+      console.error('Error abriendo encuestas pendientes en lote:', err);
+      showToast(err.message || 'No se pudieron abrir las encuestas pendientes.', 'error');
+    } finally {
+      setOpeningCampId(null);
     }
   };
 
@@ -1600,7 +1686,7 @@ export default function DepartmentSurveys() {
                         )}
                         {pendingCount > 0 && (
                           <span className="badge" style={{ color: '#fbbf24', borderColor: 'rgba(245, 158, 11, 0.35)' }}>
-                            {pendingCount} pendiente{pendingCount === 1 ? '' : 's'}
+                            {pendingCount} sin abrir
                           </span>
                         )}
                         {campView?.mediaGlobal !== null && (
@@ -1615,7 +1701,29 @@ export default function DepartmentSurveys() {
                       </p>
                     </div>
 
-                    <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexShrink: 0 }}>
+                    <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexShrink: 0, flexWrap: 'wrap' }}>
+                      {isOpen && pendingCount > 0 && (
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          style={{
+                            height: '34px',
+                            padding: '0 0.75rem',
+                            fontSize: '0.76rem',
+                            gap: '5px',
+                            borderRadius: '9px'
+                          }}
+                          disabled={openingCampId === camp.id}
+                          title="Abrir en 1 clic todos los módulos sin abrir usando el censo anual de Cloud EducaMadrid"
+                          onClick={() => handleOpenPendingCampaignInstances(camp)}
+                        >
+                          <Unlock size={13} />
+                          {openingCampId === camp.id
+                            ? 'Abriendo...'
+                            : `Abrir ${pendingCount} sin abrir`}
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         className="btn-icon"
@@ -1699,6 +1807,65 @@ export default function DepartmentSurveys() {
                   {/* Desplegable de módulos de la convocatoria para abrir/QR/rehabilitar/rehacer/cerrar */}
                   {isExpanded && (
                     <div style={{ marginTop: '1rem', paddingTop: '0.9rem', borderTop: '1px solid rgba(255,255,255,0.08)', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                      {isOpen && (() => {
+                        const grpMap = new Map();
+                        campInsts.forEach((inst) => {
+                          if (inst.grupoId && !grpMap.has(inst.grupoId)) {
+                            grpMap.set(inst.grupoId, inst.grupoNombre || 'Grupo');
+                          }
+                        });
+                        const campGroups = Array.from(grpMap.entries())
+                          .map(([grupoId, grupoNombre]) => ({ grupoId, grupoNombre }))
+                          .sort((a, b) => a.grupoNombre.localeCompare(b.grupoNombre, 'es', { numeric: true }));
+
+                        if (campGroups.length === 0) return null;
+                        return (
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '0.45rem',
+                              flexWrap: 'wrap',
+                              padding: '0.6rem 0.75rem',
+                              marginBottom: '0.35rem',
+                              borderRadius: '9px',
+                              background: 'rgba(99, 102, 241, 0.08)',
+                              border: '1px solid rgba(99, 102, 241, 0.24)'
+                            }}
+                          >
+                            <span style={{ fontSize: '0.76rem', fontWeight: '700', color: '#c7d2fe', marginRight: '0.25rem' }}>
+                              Enlaces QR por grupo:
+                            </span>
+                            {campGroups.map((grp) => (
+                              <button
+                                key={`${camp.id}__${grp.grupoId}`}
+                                type="button"
+                                className="btn-secondary"
+                                style={{
+                                  padding: '0.28rem 0.65rem',
+                                  fontSize: '0.75rem',
+                                  gap: '5px',
+                                  borderColor: 'rgba(99, 102, 241, 0.35)',
+                                  color: '#e0e7ff'
+                                }}
+                                title={`Ver enlace y QR único para todos los módulos abiertos de ${grp.grupoNombre}`}
+                                onClick={() =>
+                                  setGroupShareModal({
+                                    isOpen: true,
+                                    campanaId: camp.id,
+                                    campanaTitulo: camp.titulo,
+                                    grupoId: grp.grupoId,
+                                    grupoNombre: grp.grupoNombre
+                                  })
+                                }
+                              >
+                                <QrCode size={13} /> Enlace QR · {grp.grupoNombre}
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })()}
+
                       {[...campInsts]
                         .sort((a, b) => {
                           const gCmp = (a.grupoNombre || '').localeCompare(b.grupoNombre || '', 'es', { numeric: true });
@@ -1741,7 +1908,7 @@ export default function DepartmentSurveys() {
                                     color: instOpen ? '#34d399' : instClosed ? '#cbd5e1' : '#fbbf24'
                                   }}
                                 >
-                                  {instOpen ? 'Abierta' : instClosed ? 'Cerrada y purgada' : 'Pendiente'}
+                                  {instOpen ? 'Abierta' : instClosed ? 'Cerrada y purgada' : 'Sin abrir (sin censo)'}
                                 </span>
                                 <span style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
                                   {inst.respuestasCount || 0}
@@ -1754,17 +1921,33 @@ export default function DepartmentSurveys() {
                                 )}
                               </div>
 
-                              <button
-                                type="button"
-                                className="btn-secondary"
-                                style={{ padding: '0.32rem 0.68rem', fontSize: '0.76rem', gap: '5px' }}
-                                onClick={() =>
-                                  setManageModal({ isOpen: true, instance: inst, initialMode: null })
-                                }
-                              >
-                                <SlidersHorizontal size={13} />
-                                {instOpen ? 'Gestionar / QR' : instClosed ? 'Rehacer' : 'Abrir encuesta'}
-                              </button>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                                <button
+                                  type="button"
+                                  className="btn-secondary"
+                                  style={{ padding: '0.32rem 0.68rem', fontSize: '0.76rem', gap: '5px' }}
+                                  onClick={() =>
+                                    setManageModal({ isOpen: true, instance: inst, initialMode: null })
+                                  }
+                                >
+                                  <SlidersHorizontal size={13} />
+                                  {instOpen ? 'Gestionar / QR' : instClosed ? 'Rehacer' : 'Abrir encuesta'}
+                                </button>
+                                {instOpen && (
+                                  <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    style={{ padding: '0.32rem 0.62rem', fontSize: '0.76rem', gap: '4px', color: '#fbbf24' }}
+                                    title="Cerrar y purgar este módulo ahora"
+                                    onClick={() =>
+                                      setManageModal({ isOpen: true, instance: inst, initialMode: 'close' })
+                                    }
+                                  >
+                                    <Lock size={13} />
+                                    Cerrar
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           );
                         })}
@@ -1873,16 +2056,16 @@ export default function DepartmentSurveys() {
               disabled={isProcessing || publishModal.selectedImpIds.size === 0 || !publishModal.titulo.trim()}
             >
               {isProcessing
-                ? 'Guardando...'
+                ? 'Publicando y abriendo desde censo...'
                 : publishModal.editingCampaign
                 ? `Guardar (${publishModal.selectedImpIds.size} ${publishModal.selectedImpIds.size === 1 ? 'módulo' : 'módulos'})`
-                : `Publicar ${publishModal.selectedImpIds.size} ${publishModal.selectedImpIds.size === 1 ? 'encuesta' : 'encuestas'}`}
+                : `Publicar y abrir ${publishModal.selectedImpIds.size} ${publishModal.selectedImpIds.size === 1 ? 'encuesta' : 'encuestas'}`}
             </button>
           </div>
         }
       >
         <form id="publishCampaignForm" onSubmit={handlePublishCampaign} style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '1rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '0.9rem' }}>
             <div>
               <label style={styles.formLabel}>Título de la convocatoria</label>
               <input
@@ -1925,6 +2108,34 @@ export default function DepartmentSurveys() {
                 ))}
               </select>
             </div>
+
+            <div>
+              <label style={styles.formLabel}>Auto-cierre y purga</label>
+              <select
+                className="input-field"
+                value={publishModal.expirationDays}
+                onChange={(e) => setPublishModal((p) => ({ ...p, expirationDays: Number(e.target.value) }))}
+              >
+                <option value={7}>7 días</option>
+                <option value={14}>14 días (recomendado)</option>
+                <option value={21}>21 días</option>
+                <option value={30}>30 días</option>
+              </select>
+            </div>
+          </div>
+
+          <div
+            style={{
+              padding: '0.65rem 0.85rem',
+              borderRadius: '10px',
+              background: 'rgba(16, 185, 129, 0.09)',
+              border: '1px solid rgba(16, 185, 129, 0.28)',
+              color: '#a7f3d0',
+              fontSize: '0.8rem',
+              lineHeight: '1.45'
+            }}
+          >
+            <strong>Apertura directa desde Cloud EducaMadrid:</strong> todos los módulos seleccionados pasarán directamente a estado <strong>Abierta</strong> usando el censo anual del grupo (con los ajustes de cada profesor), quedando listos al instante tanto para QR individual como para QR por grupo.
           </div>
 
           {/* Selección individual o por grupo de módulos del departamento */}
@@ -2292,6 +2503,23 @@ export default function DepartmentSurveys() {
         initialMode={manageModal.initialMode}
         staffEmailsSet={staffEmailsSet}
         onUpdated={loadDepartmentSurveyData}
+      />
+
+      <GroupSurveyShareModal
+        isOpen={groupShareModal.isOpen}
+        onClose={() =>
+          setGroupShareModal({
+            isOpen: false,
+            campanaId: '',
+            campanaTitulo: '',
+            grupoId: '',
+            grupoNombre: ''
+          })
+        }
+        campanaId={groupShareModal.campanaId}
+        campanaTitulo={groupShareModal.campanaTitulo}
+        grupoId={groupShareModal.grupoId}
+        grupoNombre={groupShareModal.grupoNombre}
       />
     </div>
   );

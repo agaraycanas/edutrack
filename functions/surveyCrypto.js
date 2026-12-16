@@ -104,6 +104,89 @@ export function normalizePublicCode(rawCode) {
 }
 
 /**
+ * Genera un código corto legible de acceso por grupo con formato G-XXXX-XXXX.
+ * Aísla el portal unificado a un único grupo y convocatoria.
+ */
+export function generateGroupAccessCode() {
+  return `G-${generatePublicCode()}`;
+}
+
+/**
+ * Normaliza un código de acceso de grupo (formato G-XXXX-XXXX).
+ */
+export function normalizeGroupAccessCode(rawCode) {
+  if (typeof rawCode !== 'string') return '';
+  const cleaned = rawCode.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (cleaned.startsWith('G') && cleaned.length === 9) {
+    return `G-${cleaned.slice(1, 5)}-${cleaned.slice(5, 9)}`;
+  }
+  return cleaned;
+}
+
+/**
+ * Comprueba si el texto tiene formato válido de código de grupo (G-XXXX-XXXX).
+ */
+export function isGroupAccessCodeFormat(rawCode) {
+  const normalized = normalizeGroupAccessCode(rawCode);
+  return /^G-[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(normalized);
+}
+
+/**
+ * Calcula un identificador HMAC-SHA256 truncado para limitar peticiones por IP
+ * sin persistir nunca la dirección IP en claro en Firestore (minimización RGPD).
+ */
+export function computeRateLimitKeyHash(pepper, scope, rawIp) {
+  const cleanScope = String(scope || 'default').trim().toLowerCase();
+  const cleanIp = String(rawIp || 'unknown').trim().toLowerCase();
+  const key = String(pepper || '').trim();
+  if (!key) {
+    throw new Error('Falta pepper para calcular el identificador de rate limit.');
+  }
+  return crypto
+    .createHmac('sha256', key)
+    .update(`rl:${cleanScope}:${cleanIp}`)
+    .digest('hex')
+    .slice(0, 32);
+}
+
+/**
+ * Evalúa una ventana fija de rate limiting.
+ */
+export function evaluateRateLimitWindow(prevRecord, { nowMs, windowMs, maxHits }) {
+  const hasActiveWindow =
+    prevRecord &&
+    typeof prevRecord.windowStartMs === 'number' &&
+    typeof prevRecord.count === 'number' &&
+    nowMs - prevRecord.windowStartMs < windowMs;
+
+  if (!hasActiveWindow) {
+    return {
+      allowed: true,
+      count: 1,
+      windowStartMs: nowMs,
+      retryAfterSec: 0
+    };
+  }
+
+  if (prevRecord.count >= maxHits) {
+    const remainingMs = Math.max(1000, prevRecord.windowStartMs + windowMs - nowMs);
+    return {
+      allowed: false,
+      count: prevRecord.count,
+      windowStartMs: prevRecord.windowStartMs,
+      retryAfterSec: Math.ceil(remainingMs / 1000)
+    };
+  }
+
+  return {
+    allowed: true,
+    count: prevRecord.count + 1,
+    windowStartMs: prevRecord.windowStartMs,
+    retryAfterSec: 0
+  };
+}
+
+/**
  * Genera el secreto efímero de campaña/instancia (solo reside en servidor).
  */
 export function generateCampaignSecret() {

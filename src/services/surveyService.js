@@ -24,6 +24,12 @@ export const openSurveyInstance = ({
   expirationDays = 14
 }) => callFn('openSurveyInstance', { instanciaId, emails, useRoster, expirationDays });
 
+export const openCampaignInstancesFromRoster = ({
+  campanaId,
+  instanciaIds = null,
+  expirationDays = 14
+}) => callFn('openCampaignInstancesFromRoster', { campanaId, instanciaIds, expirationDays });
+
 export const rehabilitateSurveyEmail = ({ instanciaId, email, addIfMissing = false }) =>
   callFn('rehabilitateSurveyEmail', { instanciaId, email, addIfMissing });
 
@@ -43,10 +49,19 @@ export const closeAndPurgeCampaign = ({ campanaId }) =>
 export const deleteCampaignSecure = ({ campanaId }) =>
   callFn('deleteCampaignSecure', { campanaId });
 
+export const getOrCreateGroupSurveyLink = ({ campanaId, grupoId }) =>
+  callFn('getOrCreateGroupSurveyLink', { campanaId, grupoId });
+
 // --- Operaciones públicas anónimas del alumnado (sin Firebase Auth) ---
 
 export const getPublicSurveyInfo = ({ instanciaId, publicCode }) =>
   callFn('getPublicSurveyInfo', { instanciaId, publicCode });
+
+export const getPublicGroupInfo = ({ groupCode }) =>
+  callFn('getPublicGroupInfo', { groupCode });
+
+export const getGroupPendingSurveys = ({ groupCode, email }) =>
+  callFn('getGroupPendingSurveys', { groupCode, email });
 
 export const verifySurveyAccess = ({ instanciaId, email }) =>
   callFn('verifySurveyAccess', { instanciaId, email });
@@ -138,4 +153,9 @@ export const extractStudentEmailsFromFile = async (file, staffEmailsSet = new Se
 export const buildStudentSurveyUrl = (instanciaId) => {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   return `${origin}/encuestas/${encodeURIComponent(instanciaId)}`;
+};
+
+export const buildGroupSurveyUrl = (groupCode) => {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  return `${origin}/encuestas/g/${encodeURIComponent(groupCode)}`;
 };
