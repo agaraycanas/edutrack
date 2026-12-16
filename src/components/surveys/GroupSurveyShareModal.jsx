@@ -113,7 +113,7 @@ export default function GroupSurveyShareModal({
   const openCount = data?.openInstancesCount ?? 0;
   const totalCount = data?.totalInstancesCount ?? 0;
 
-  const moodleSnippet = `Encuestas anónimas de calidad docente — Grupo ${resolvedGroupName} (${resolvedCampTitle})\nEnlace único del grupo: ${groupUrl}\nEntra con tu usuario @educa.madrid.org y verás el menú con todas tus encuestas pendientes de este grupo (tu correo solo se comprueba en memoria, nunca se guarda y tus votos son 100 % anónimos).`;
+  const moodleSnippet = `Encuestas anónimas de calidad docente — Grupo ${resolvedGroupName} (${resolvedCampTitle})\nEnlace único del grupo:\n${groupUrl}\nEntra con tu usuario @educa.madrid.org y verás el menú con todas tus encuestas pendientes de este grupo (tu correo solo se comprueba en memoria, nunca se guarda y tus votos son 100 % anónimos).`;
 
   return (
     <Modal
