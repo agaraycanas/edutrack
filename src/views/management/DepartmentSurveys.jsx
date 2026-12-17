@@ -36,6 +36,7 @@ import {
 import Modal from '../../components/common/Modal';
 import SurveyManageModal from '../../components/surveys/SurveyManageModal';
 import GroupSurveyShareModal from '../../components/surveys/GroupSurveyShareModal';
+import ItemDistributionModal from '../../components/surveys/ItemDistributionModal';
 import { PrivacyCryptoFooter } from '../../components/surveys/PrivacyCryptoModal';
 import {
   openCampaignInstancesFromRoster,
@@ -57,10 +58,12 @@ import {
   formatPercent,
   formatParticipationRatio,
   getScoreHeatmapStyle,
+  getParticipationHeatmapStyle,
   getProfessorSiglas,
   parseGrupoInfo
 } from '../../utils/surveyMetrics';
 import { exportAnalyticsToExcel } from '../../utils/studentRosterUtils';
+import { normalizePersonName } from '../../utils/nameUtils';
 import {
   buildSurveyReportContent,
   copyRichHtmlToClipboard,
@@ -176,7 +179,21 @@ export default function DepartmentSurveys() {
   const [copiedLink, setCopiedLink] = useState(false);
   const [copyingAllLinksCampId, setCopyingAllLinksCampId] = useState(null);
   const [copiedAllLinksCampId, setCopiedAllLinksCampId] = useState(null);
+  const [teacherSort, setTeacherSort] = useState({ key: 'profesor', dir: 'asc' });
+  const [expandedModuleInsts, setExpandedModuleInsts] = useState({});
+  const [distModal, setDistModal] = useState({
+    isOpen: false,
+    question: null,
+    score: null,
+    distribution: null,
+    contextTitle: '',
+    profesorNombre: ''
+  });
   const [toast, setToast] = useState(null);
+
+  const toggleModuleInst = (instId) => {
+    setExpandedModuleInsts((prev) => ({ ...prev, [instId]: !prev[instId] }));
+  };
 
   const showToast = (message, type = 'success') => {
     setToast({ message, type });
@@ -365,6 +382,56 @@ export default function DepartmentSurveys() {
       }),
     [campaigns, instances, responses, activeTemplate]
   );
+
+  const handleToggleTeacherSort = (key) => {
+    setTeacherSort((prev) => {
+      if (prev.key === key) {
+        return { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' };
+      }
+      const defaultDir = key === 'profesor' || key === 'siglas' ? 'asc' : 'desc';
+      return { key, dir: defaultDir };
+    });
+  };
+
+  const sortedTeacherSummary = useMemo(() => {
+    const list = [...analytics.teacherSummary];
+    const { key, dir } = teacherSort;
+    const mult = dir === 'asc' ? 1 : -1;
+
+    const getNumericValue = (teacher) => {
+      if (key === 'mediaFinal') return teacher.mediaFinal;
+      if (key.startsWith('campaign:')) {
+        const campId = key.slice('campaign:'.length);
+        return teacher.perCampaign?.[campId]?.notaPr;
+      }
+      return null;
+    };
+
+    list.sort((a, b) => {
+      if (key === 'profesor') {
+        return (a.profesorNombre || '').localeCompare(b.profesorNombre || '', 'es', { sensitivity: 'base' }) * mult;
+      }
+      if (key === 'siglas') {
+        const cmp = (a.profesorSiglas || '').localeCompare(b.profesorSiglas || '', 'es', { sensitivity: 'base' });
+        if (cmp !== 0) return cmp * mult;
+        return (a.profesorNombre || '').localeCompare(b.profesorNombre || '', 'es', { sensitivity: 'base' });
+      }
+
+      const valA = getNumericValue(a);
+      const valB = getNumericValue(b);
+      const hasA = typeof valA === 'number' && !Number.isNaN(valA);
+      const hasB = typeof valB === 'number' && !Number.isNaN(valB);
+
+      if (hasA && !hasB) return -1;
+      if (!hasA && hasB) return 1;
+      if (hasA && hasB && valA !== valB) {
+        return (valA - valB) * mult;
+      }
+      return (a.profesorNombre || '').localeCompare(b.profesorNombre || '', 'es', { sensitivity: 'base' });
+    });
+
+    return list;
+  }, [analytics.teacherSummary, teacherSort]);
 
   const currentMatrixData = useMemo(() => {
     if (selectedMatrixView === 'FINAL') return analytics.finalView;
@@ -619,7 +686,7 @@ export default function DepartmentSurveys() {
               asignaturaNombre: assign.asignaturaNombre || '',
               asignaturaSigla: assign.asignaturaSigla || '',
               profesorId: assign.usuarioId || '',
-              profesorNombre: assign.profesorNombre || '',
+              profesorNombre: normalizePersonName(assign.profesorNombre || ''),
               profesorSiglas: getProfessorSiglas(assign.profesorNombre, profObj),
               estado: editing.estado === 'cerrada' ? 'cerrada' : 'pendiente',
               totalAlumnosSnapshot: 0,
@@ -745,7 +812,7 @@ export default function DepartmentSurveys() {
             asignaturaNombre: assign.asignaturaNombre || '',
             asignaturaSigla: assign.asignaturaSigla || '',
             profesorId: assign.usuarioId || '',
-            profesorNombre: assign.profesorNombre || '',
+            profesorNombre: normalizePersonName(assign.profesorNombre || ''),
             profesorSiglas: siglas,
             estado: 'pendiente',
             totalAlumnosSnapshot: 0,
@@ -1541,35 +1608,42 @@ export default function DepartmentSurveys() {
                     </tr>
 
                     {/* Fila Part. */}
-                    <tr style={{ borderBottom: '2px solid rgba(255,255,255,0.16)' }}>
-                      <td style={{ ...styles.stickySectionCol, background: '#13172a', color: '#94a3b8' }}>
-                        Part.
-                      </td>
-                      <td style={{ ...styles.stickyItemCol, background: '#13172a', color: '#60a5fa', fontWeight: '800' }}>
-                        {formatPercent(currentMatrixData.participacionGlobal)}
-                      </td>
-                      {analytics.groupedColumns.map((grp) => {
-                        const cs = getCycleStyle(grp.parsed.ciclo);
-                        return grp.columns.map((col, cIdx) => {
-                          const m = currentMatrixData.metricsByImp[col.imparticionId];
-                          return (
-                            <td
-                              key={col.imparticionId}
-                              title={`${m?.participantes || 0} respuestas / ${m?.totalAlumnos || 0} alumnos matriculados`}
-                              style={{
-                                ...styles.matrixCell,
-                                background: 'rgba(255,255,255,0.02)',
-                                color: '#94a3b8',
-                                fontSize: '0.72rem',
-                                borderLeft: cIdx === 0 ? `2px solid ${cs.border}` : undefined
-                              }}
-                            >
-                              {formatPercent(m?.participacion)}
-                            </td>
-                          );
-                        });
-                      })}
-                    </tr>
+                    {(() => {
+                      const globalPartHeat = getParticipationHeatmapStyle(currentMatrixData.participacionGlobal);
+                      return (
+                        <tr style={{ borderBottom: '2px solid rgba(255,255,255,0.16)' }}>
+                          <td style={{ ...styles.stickySectionCol, background: '#13172a', color: '#94a3b8' }}>
+                            Part.
+                          </td>
+                          <td style={{ ...styles.stickyItemCol, background: '#13172a', color: globalPartHeat.color, fontWeight: '800' }}>
+                            {formatPercent(currentMatrixData.participacionGlobal)}
+                          </td>
+                          {analytics.groupedColumns.map((grp) => {
+                            const cs = getCycleStyle(grp.parsed.ciclo);
+                            return grp.columns.map((col, cIdx) => {
+                              const m = currentMatrixData.metricsByImp[col.imparticionId];
+                              const partHeat = getParticipationHeatmapStyle(m?.participacion);
+                              return (
+                                <td
+                                  key={col.imparticionId}
+                                  title={`${m?.participantes || 0} respuestas / ${m?.totalAlumnos || 0} alumnos matriculados`}
+                                  style={{
+                                    ...styles.matrixCell,
+                                    background: partHeat.background,
+                                    color: partHeat.color,
+                                    fontWeight: partHeat.fontWeight,
+                                    fontSize: '0.72rem',
+                                    borderLeft: cIdx === 0 ? `2px solid ${cs.border}` : undefined
+                                  }}
+                                >
+                                  {formatPercent(m?.participacion)}
+                                </td>
+                              );
+                            });
+                          })}
+                        </tr>
+                      );
+                    })()}
 
                     {/* Filas de los 13 ítems cerrados agrupados por sección */}
                     {(activeTemplate.sections || []).map((section) =>
@@ -1616,16 +1690,35 @@ export default function DepartmentSurveys() {
                               const trend = m?.itemTrends?.[q.id];
                               const heat = getScoreHeatmapStyle(val);
                               const trendInfo = formatDelta(trend);
+                              const hasScore = val !== null && val !== undefined;
+                              const viewLabel =
+                                selectedMatrixView === 'FINAL'
+                                  ? 'FINAL (Media)'
+                                  : campaigns.find((c) => c.id === selectedMatrixView)?.titulo || 'Evaluación';
 
                               return (
                                 <td
                                   key={col.imparticionId}
-                                  title={`${col.grupoNombre} ${col.asignaturaSigla} · ${q.shortLabel}: ${formatScore(val)}${trendInfo ? ` (${trendInfo.text})` : ''}`}
+                                  title={`${col.grupoNombre} ${col.asignaturaSigla} · ${q.shortLabel}: ${formatScore(val)}${trendInfo ? ` (${trendInfo.text})` : ''}${hasScore ? ' · Pulsa para ver distribución de votos (1-6)' : ''}`}
+                                  onClick={
+                                    hasScore
+                                      ? () =>
+                                          setDistModal({
+                                            isOpen: true,
+                                            question: q,
+                                            score: val,
+                                            distribution: m?.itemDistributions?.[q.id] || {},
+                                            contextTitle: `${col.grupoNombre} · ${col.asignaturaSigla} — ${viewLabel}`,
+                                            profesorNombre: col.profesorNombre
+                                          })
+                                      : undefined
+                                  }
                                   style={{
                                     ...styles.matrixCell,
                                     background: heat.background,
                                     color: heat.color,
-                                    borderLeft: cIdx === 0 ? `2px solid ${cs.border}` : undefined
+                                    borderLeft: cIdx === 0 ? `2px solid ${cs.border}` : undefined,
+                                    cursor: hasScore ? 'pointer' : 'default'
                                   }}
                                 >
                                   {formatScore(val)}
@@ -1722,18 +1815,59 @@ export default function DepartmentSurveys() {
                 <table className="data-table" style={{ minWidth: '520px' }}>
                   <thead>
                     <tr>
-                      <th style={{ padding: '0.6rem 0.75rem' }}>Profesor</th>
-                      <th style={{ padding: '0.6rem 0.5rem', textAlign: 'center' }}>Siglas</th>
-                      <th style={{ padding: '0.6rem 0.6rem', textAlign: 'center' }}>Media Final</th>
-                      {analytics.orderedCampaigns.map((c) => (
-                        <th key={c.id} style={{ padding: '0.6rem 0.6rem', textAlign: 'center' }}>
-                          {c.titulo}
-                        </th>
-                      ))}
+                      {[
+                        { key: 'profesor', label: 'Profesor', align: 'left', padding: '0.6rem 0.75rem' },
+                        { key: 'siglas', label: 'Siglas', align: 'center', padding: '0.6rem 0.5rem' },
+                        { key: 'mediaFinal', label: 'Media Final', align: 'center', padding: '0.6rem 0.6rem' },
+                        ...analytics.orderedCampaigns.map((c) => ({
+                          key: `campaign:${c.id}`,
+                          label: c.titulo,
+                          align: 'center',
+                          padding: '0.6rem 0.6rem'
+                        }))
+                      ].map((col) => {
+                        const isActive = teacherSort.key === col.key;
+                        return (
+                          <th
+                            key={col.key}
+                            onClick={() => handleToggleTeacherSort(col.key)}
+                            aria-sort={isActive ? (teacherSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                            title={`Ordenar por ${col.label} (${isActive && teacherSort.dir === 'asc' ? 'descendente' : 'ascendente'})`}
+                            style={{
+                              padding: col.padding,
+                              textAlign: col.align,
+                              cursor: 'pointer',
+                              userSelect: 'none',
+                              color: isActive ? '#e2e8f0' : undefined,
+                              whiteSpace: 'nowrap'
+                            }}
+                          >
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: col.align === 'left' ? 'flex-start' : 'center',
+                                gap: '4px'
+                              }}
+                            >
+                              <span>{col.label}</span>
+                              <span
+                                style={{
+                                  fontSize: '0.68rem',
+                                  lineHeight: 1,
+                                  color: isActive ? '#34d399' : 'rgba(148, 163, 184, 0.45)'
+                                }}
+                              >
+                                {isActive ? (teacherSort.dir === 'asc' ? '▲' : '▼') : '↕'}
+                              </span>
+                            </span>
+                          </th>
+                        );
+                      })}
                     </tr>
                   </thead>
                   <tbody>
-                    {analytics.teacherSummary.map((t) => {
+                    {sortedTeacherSummary.map((t) => {
                       const heat = getScoreHeatmapStyle(t.mediaFinal);
                       const trendInfo = formatDelta(t.trend);
                       return (
@@ -2482,93 +2616,211 @@ export default function DepartmentSurveys() {
                                                           instEnrolled > 0
                                                             ? Math.min(100, Math.round((instResps / instEnrolled) * 100))
                                                             : null;
-                                                        const instNota = campView?.metricsByImp?.[inst.imparticionId]?.nota ?? null;
+                                                        const instMetrics = campView?.metricsByImp?.[inst.imparticionId];
+                                                        const instNota = instMetrics?.nota ?? null;
                                                         const instHeat = getScoreHeatmapStyle(instNota);
+                                                        const isModExpanded = !!expandedModuleInsts[inst.id];
+                                                        const moduleItems = (activeTemplate.sections || []).flatMap((sec) =>
+                                                          (sec.questions || []).map((q) => ({
+                                                            ...q,
+                                                            sectionColor: sec.accentColor || '#6366f1'
+                                                          }))
+                                                        );
 
                                                         return (
                                                           <div
                                                             key={inst.id}
                                                             style={{
                                                               display: 'flex',
-                                                              justifyContent: 'space-between',
-                                                              alignItems: 'center',
-                                                              flexWrap: 'wrap',
-                                                              gap: '0.6rem',
+                                                              flexDirection: 'column',
+                                                              gap: '0.5rem',
                                                               padding: '0.5rem 0.75rem',
                                                               borderRadius: '8px',
                                                               background: 'rgba(255,255,255,0.025)',
                                                               border: '1px solid rgba(255,255,255,0.06)'
                                                             }}
                                                           >
-                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', fontSize: '0.84rem' }}>
-                                                              <strong style={{ color: '#a5b4fc' }}>{inst.asignaturaSigla}</strong>
-                                                              <span style={{ color: 'var(--text-secondary)', fontSize: '0.78rem' }}>
-                                                                · {inst.profesorNombre}
-                                                              </span>
-                                                              <span
-                                                                className="badge"
-                                                                style={{
-                                                                  fontSize: '0.7rem',
-                                                                  background: instOpen
-                                                                    ? 'rgba(16, 185, 129, 0.16)'
-                                                                    : instClosed
-                                                                    ? 'rgba(148, 163, 184, 0.16)'
-                                                                    : 'rgba(245, 158, 11, 0.16)',
-                                                                  color: instOpen ? '#34d399' : instClosed ? '#cbd5e1' : '#fbbf24'
-                                                                }}
-                                                              >
-                                                                {instOpen ? 'Abierta' : instClosed ? 'Cerrada y purgada' : 'Sin abrir (sin censo)'}
-                                                              </span>
-                                                              <span style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
-                                                                {instResps}
-                                                                {instEnrolled > 0 ? `/${instEnrolled}` : ''} votos
-                                                                {instPct !== null ? ` (${instPct}%)` : ''}
-                                                              </span>
-                                                              <span
-                                                                className="badge"
-                                                                style={{
-                                                                  fontSize: '0.71rem',
-                                                                  fontWeight: '700',
-                                                                  background: instNota !== null ? instHeat.background : 'rgba(148, 163, 184, 0.1)',
-                                                                  color: instNota !== null ? instHeat.color : '#94a3b8'
-                                                                }}
-                                                              >
-                                                                Media: {formatScore(instNota)}
-                                                              </span>
-                                                              {instOpen && inst.publicCode && (
-                                                                <code style={{ fontSize: '0.74rem', padding: '1px 6px', borderRadius: '5px', background: 'rgba(59,130,246,0.14)', color: '#93c5fd' }}>
-                                                                  {inst.publicCode}
-                                                                </code>
-                                                              )}
-                                                            </div>
+                                                            <div
+                                                              onClick={() => toggleModuleInst(inst.id)}
+                                                              title={isModExpanded ? 'Ocultar notas de los ítems' : 'Pulsa para ver las notas individuales de este módulo'}
+                                                              style={{
+                                                                display: 'flex',
+                                                                justifyContent: 'space-between',
+                                                                alignItems: 'center',
+                                                                flexWrap: 'wrap',
+                                                                gap: '0.6rem',
+                                                                cursor: 'pointer'
+                                                              }}
+                                                            >
+                                                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', fontSize: '0.84rem' }}>
+                                                                {isModExpanded ? (
+                                                                  <ChevronUp size={14} color="#94a3b8" />
+                                                                ) : (
+                                                                  <ChevronDown size={14} color="#94a3b8" />
+                                                                )}
+                                                                <strong style={{ color: '#a5b4fc' }}>{inst.asignaturaSigla}</strong>
+                                                                <span style={{ color: 'var(--text-secondary)', fontSize: '0.78rem' }}>
+                                                                  · {inst.profesorNombre}
+                                                                </span>
+                                                                <span
+                                                                  className="badge"
+                                                                  style={{
+                                                                    fontSize: '0.7rem',
+                                                                    background: instOpen
+                                                                      ? 'rgba(16, 185, 129, 0.16)'
+                                                                      : instClosed
+                                                                      ? 'rgba(148, 163, 184, 0.16)'
+                                                                      : 'rgba(245, 158, 11, 0.16)',
+                                                                    color: instOpen ? '#34d399' : instClosed ? '#cbd5e1' : '#fbbf24'
+                                                                  }}
+                                                                >
+                                                                  {instOpen ? 'Abierta' : instClosed ? 'Cerrada y purgada' : 'Sin abrir (sin censo)'}
+                                                                </span>
+                                                                <span style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                                                                  {instResps}
+                                                                  {instEnrolled > 0 ? `/${instEnrolled}` : ''} votos
+                                                                  {instPct !== null ? ` (${instPct}%)` : ''}
+                                                                </span>
+                                                                <span
+                                                                  className="badge"
+                                                                  style={{
+                                                                    fontSize: '0.71rem',
+                                                                    fontWeight: '700',
+                                                                    background: instNota !== null ? instHeat.background : 'rgba(148, 163, 184, 0.1)',
+                                                                    color: instNota !== null ? instHeat.color : '#94a3b8'
+                                                                  }}
+                                                                >
+                                                                  Media: {formatScore(instNota)}
+                                                                </span>
+                                                                {instOpen && inst.publicCode && (
+                                                                  <code style={{ fontSize: '0.74rem', padding: '1px 6px', borderRadius: '5px', background: 'rgba(59,130,246,0.14)', color: '#93c5fd' }}>
+                                                                    {inst.publicCode}
+                                                                  </code>
+                                                                )}
+                                                              </div>
 
-                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-                                                              <button
-                                                                type="button"
-                                                                className="btn-secondary"
-                                                                style={{ padding: '0.32rem 0.68rem', fontSize: '0.76rem', gap: '5px' }}
-                                                                onClick={() =>
-                                                                  setManageModal({ isOpen: true, instance: inst, initialMode: null })
-                                                                }
+                                                              <div
+                                                                onClick={(e) => e.stopPropagation()}
+                                                                style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}
                                                               >
-                                                                <SlidersHorizontal size={13} />
-                                                                {instOpen ? 'Gestionar / QR' : instClosed ? 'Rehacer' : 'Abrir encuesta'}
-                                                              </button>
-                                                              {instOpen && (
                                                                 <button
                                                                   type="button"
                                                                   className="btn-secondary"
-                                                                  style={{ padding: '0.32rem 0.62rem', fontSize: '0.76rem', gap: '4px', color: '#fbbf24' }}
-                                                                  title="Cerrar y purgar este módulo ahora"
+                                                                  style={{ padding: '0.32rem 0.68rem', fontSize: '0.76rem', gap: '5px' }}
                                                                   onClick={() =>
-                                                                    setManageModal({ isOpen: true, instance: inst, initialMode: 'close' })
+                                                                    setManageModal({ isOpen: true, instance: inst, initialMode: null })
                                                                   }
                                                                 >
-                                                                  <Lock size={13} />
-                                                                  Cerrar
+                                                                  <SlidersHorizontal size={13} />
+                                                                  {instOpen ? 'Gestionar / QR' : instClosed ? 'Rehacer' : 'Abrir encuesta'}
                                                                 </button>
-                                                              )}
+                                                                {instOpen && (
+                                                                  <button
+                                                                    type="button"
+                                                                    className="btn-secondary"
+                                                                    style={{ padding: '0.32rem 0.62rem', fontSize: '0.76rem', gap: '4px', color: '#fbbf24' }}
+                                                                    title="Cerrar y purgar este módulo ahora"
+                                                                    onClick={() =>
+                                                                      setManageModal({ isOpen: true, instance: inst, initialMode: 'close' })
+                                                                    }
+                                                                  >
+                                                                    <Lock size={13} />
+                                                                    Cerrar
+                                                                  </button>
+                                                                )}
+                                                              </div>
                                                             </div>
+
+                                                            {isModExpanded && (
+                                                              <div
+                                                                style={{
+                                                                  overflowX: 'auto',
+                                                                  paddingTop: '0.35rem',
+                                                                  borderTop: '1px solid rgba(255,255,255,0.06)'
+                                                                }}
+                                                              >
+                                                                <table
+                                                                  style={{
+                                                                    width: '100%',
+                                                                    borderCollapse: 'separate',
+                                                                    borderSpacing: 0,
+                                                                    borderRadius: '8px',
+                                                                    overflow: 'hidden',
+                                                                    border: '1px solid rgba(255,255,255,0.08)',
+                                                                    fontSize: '0.72rem'
+                                                                  }}
+                                                                >
+                                                                  <thead>
+                                                                    <tr>
+                                                                      {moduleItems.map((q) => (
+                                                                        <th
+                                                                          key={q.id}
+                                                                          title={q.label}
+                                                                          style={{
+                                                                            padding: '0.32rem 0.45rem',
+                                                                            textAlign: 'center',
+                                                                            whiteSpace: 'nowrap',
+                                                                            background: 'rgba(19, 23, 42, 0.85)',
+                                                                            color: '#cbd5e1',
+                                                                            fontWeight: '700',
+                                                                            fontSize: '0.68rem',
+                                                                            borderTop: `2px solid ${q.sectionColor}`,
+                                                                            borderRight: '1px solid rgba(255,255,255,0.06)',
+                                                                            borderBottom: '1px solid rgba(255,255,255,0.08)'
+                                                                          }}
+                                                                        >
+                                                                          {q.shortLabel}
+                                                                        </th>
+                                                                      ))}
+                                                                    </tr>
+                                                                  </thead>
+                                                                  <tbody>
+                                                                    <tr>
+                                                                      {moduleItems.map((q) => {
+                                                                        const val = instMetrics?.itemScores?.[q.id];
+                                                                        const hasScore = val !== null && val !== undefined;
+                                                                        const qHeat = getScoreHeatmapStyle(val);
+                                                                        return (
+                                                                          <td
+                                                                            key={q.id}
+                                                                            title={
+                                                                              hasScore
+                                                                                ? `${q.shortLabel}: ${formatScore(val)} · Pulsa para ver distribución de votos (1-6)`
+                                                                                : `${q.shortLabel}: sin datos`
+                                                                            }
+                                                                            onClick={
+                                                                              hasScore
+                                                                                ? () =>
+                                                                                    setDistModal({
+                                                                                      isOpen: true,
+                                                                                      question: q,
+                                                                                      score: val,
+                                                                                      distribution: instMetrics?.itemDistributions?.[q.id] || {},
+                                                                                      contextTitle: `${inst.grupoNombre} · ${inst.asignaturaSigla} — ${camp.titulo}`,
+                                                                                      profesorNombre: inst.profesorNombre
+                                                                                    })
+                                                                                : undefined
+                                                                            }
+                                                                            style={{
+                                                                              padding: '0.34rem 0.45rem',
+                                                                              textAlign: 'center',
+                                                                              fontWeight: '800',
+                                                                              fontVariantNumeric: 'tabular-nums',
+                                                                              background: qHeat.background,
+                                                                              color: qHeat.color,
+                                                                              borderRight: '1px solid rgba(255,255,255,0.05)',
+                                                                              cursor: hasScore ? 'pointer' : 'default'
+                                                                            }}
+                                                                          >
+                                                                            {formatScore(val)}
+                                                                          </td>
+                                                                        );
+                                                                      })}
+                                                                    </tr>
+                                                                  </tbody>
+                                                                </table>
+                                                              </div>
+                                                            )}
                                                           </div>
                                                         );
                                                       })}
@@ -3157,6 +3409,27 @@ export default function DepartmentSurveys() {
         campanaTitulo={groupShareModal.campanaTitulo}
         grupoId={groupShareModal.grupoId}
         grupoNombre={groupShareModal.grupoNombre}
+      />
+
+      <ItemDistributionModal
+        isOpen={distModal.isOpen}
+        onClose={() =>
+          setDistModal({
+            isOpen: false,
+            question: null,
+            score: null,
+            distribution: null,
+            contextTitle: '',
+            profesorNombre: ''
+          })
+        }
+        question={distModal.question}
+        score={distModal.score}
+        distribution={distModal.distribution}
+        scaleMin={activeTemplate.scaleMin ?? 1}
+        scaleMax={activeTemplate.scaleMax ?? 6}
+        contextTitle={distModal.contextTitle}
+        profesorNombre={distModal.profesorNombre}
       />
     </div>
   );

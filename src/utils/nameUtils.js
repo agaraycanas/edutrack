@@ -3,6 +3,75 @@ const LOWERCASE_PARTICLES = new Set([
   'da', 'do', 'dos', 'das', 'van', 'von'
 ]);
 
+const SPANISH_ACCENT_MAP = {
+  sanchez: 'Sánchez',
+  saenz: 'Sáenz',
+  perez: 'Pérez',
+  victor: 'Víctor',
+  maria: 'María',
+  jose: 'José',
+  jesus: 'Jesús',
+  lopez: 'López',
+  martinez: 'Martínez',
+  garcia: 'García',
+  gonzalez: 'González',
+  rodriguez: 'Rodríguez',
+  fernandez: 'Fernández',
+  hernandez: 'Hernández',
+  gomez: 'Gómez',
+  jimenez: 'Jiménez',
+  diaz: 'Díaz',
+  alvarez: 'Álvarez',
+  gutierrez: 'Gutiérrez',
+  ramirez: 'Ramírez',
+  vazquez: 'Vázquez',
+  suarez: 'Suárez',
+  dominguez: 'Domínguez',
+  benitez: 'Benítez',
+  marquez: 'Márquez',
+  mendez: 'Méndez',
+  nunez: 'Núñez',
+  ibanez: 'Ibáñez',
+  martin: 'Martín',
+  marin: 'Marín',
+  cortes: 'Cortés',
+  leon: 'León',
+  ramon: 'Ramón',
+  tomas: 'Tomás',
+  andres: 'Andrés',
+  alvaro: 'Álvaro',
+  oscar: 'Óscar',
+  angel: 'Ángel',
+  angela: 'Ángela',
+  ines: 'Inés',
+  belen: 'Belén',
+  ruben: 'Rubén',
+  raul: 'Raúl',
+  hector: 'Héctor',
+  cesar: 'César',
+  felix: 'Félix',
+  ivan: 'Iván',
+  julian: 'Julián',
+  adrian: 'Adrián',
+  sebastian: 'Sebastián',
+  nicolas: 'Nicolás',
+  joaquin: 'Joaquín',
+  agustin: 'Agustín',
+  german: 'Germán',
+  sofia: 'Sofía',
+  lucia: 'Lucía',
+  rocio: 'Rocío',
+  monica: 'Mónica',
+  veronica: 'Verónica',
+  fatima: 'Fátima',
+  barbara: 'Bárbara',
+  matias: 'Matías',
+  elias: 'Elías',
+  catala: 'Catalá',
+  boigues: 'Boígues',
+  fontan: 'Fontán'
+};
+
 const capitalizeToken = (token) => {
   if (!token) return '';
   // Preservar abreviatura Mª / M.ª
@@ -15,9 +84,13 @@ const capitalizeToken = (token) => {
     .map((part) => {
       if (!part || /^[-.'’]$/.test(part)) return part;
       if (/^mª$/i.test(part)) return 'Mª';
+      const lower = part.toLocaleLowerCase('es-ES');
+      if (SPANISH_ACCENT_MAP[lower]) {
+        return SPANISH_ACCENT_MAP[lower];
+      }
       return (
         part.charAt(0).toLocaleUpperCase('es-ES') +
-        part.slice(1).toLocaleLowerCase('es-ES')
+        lower.slice(1)
       );
     })
     .join('');

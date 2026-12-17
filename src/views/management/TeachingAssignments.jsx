@@ -18,6 +18,7 @@ import {
 import Modal from '../../components/common/Modal';
 import { normalizeDate } from '../../utils/timeCalculations';
 import { loadMetricsForAssignments } from '../../utils/metricsLoader';
+import { normalizePersonName } from '../../utils/nameUtils';
 
 
 
@@ -476,7 +477,7 @@ export default function TeachingAssignments() {
         iesEstudioId: formData.iesEstudioId,
         titulacionNombre: study.nombre,
         usuarioId: formData.usuarioId,
-        profesorNombre: `${prof.nombre} ${prof.apellidos}`,
+        profesorNombre: `${normalizePersonName(prof.nombre)} ${normalizePersonName(prof.apellidos, { isSurname: true })}`.trim(),
         asignaturaId: formData.asignaturaId,
         asignaturaNombre: sub.nombre,
         asignaturaSigla: sub.sigla,

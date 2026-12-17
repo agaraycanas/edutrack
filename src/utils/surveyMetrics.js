@@ -3,6 +3,7 @@ import {
   getAllClosedQuestions,
   getProfessorQuestionIds
 } from '../config/surveysConfig';
+import { normalizePersonName } from './nameUtils';
 
 /**
  * Genera un hash SHA-256 hexadecimal del correo para registrar la participación
@@ -140,19 +141,29 @@ export const computeResponsesMetrics = (
 
   const itemScores = {};
   const itemCounts = {};
+  const itemDistributions = {};
 
   closedQuestions.forEach((q) => {
     let sum = 0;
     let valid = 0;
+    const dist = {};
+    for (let s = scaleMin; s <= scaleMax; s++) {
+      dist[s] = 0;
+    }
     responses.forEach((r) => {
       const v = Number(r.ratings?.[q.id]);
       if (!Number.isNaN(v) && v >= scaleMin && v <= scaleMax) {
         sum += v;
         valid++;
+        const rounded = Math.round(v);
+        if (dist[rounded] !== undefined) {
+          dist[rounded] += 1;
+        }
       }
     });
     itemCounts[q.id] = valid;
     itemScores[q.id] = valid > 0 ? scaleToTen(sum / valid, scaleMin, scaleMax) : null;
+    itemDistributions[q.id] = dist;
   });
 
   const validAllScores = closedQuestions
@@ -180,6 +191,7 @@ export const computeResponsesMetrics = (
     participacion,
     itemScores,
     itemCounts,
+    itemDistributions,
     nota,
     notaPr
   };
@@ -232,7 +244,7 @@ export const buildDepartmentAnalytics = ({
         asignaturaNombre: inst.asignaturaNombre || inst.asignaturaSigla || 'Módulo',
         asignaturaSigla: inst.asignaturaSigla || 'MOD',
         profesorId: inst.profesorId,
-        profesorNombre: inst.profesorNombre || 'Profesor',
+        profesorNombre: normalizePersonName(inst.profesorNombre || '') || 'Profesor',
         profesorSiglas: inst.profesorSiglas || getProfessorSiglas(inst.profesorNombre),
         parsed
       };
@@ -407,11 +419,19 @@ export const buildDepartmentAnalytics = ({
       .filter((m) => m && m.participantes > 0);
 
     if (evalsWithData.length === 0) {
+      const evalsWithEnrolled = orderedCampaigns
+        .map((c) => rawMetricsByCampaign[c.id]?.[impId])
+        .filter((m) => m && m.totalAlumnos > 0);
+      const totalAlumnosZero =
+        evalsWithEnrolled.reduce((acc, m) => acc + (m.totalAlumnos || 0), 0) ||
+        enrolledCountByImparticion[impId] ||
+        0;
       finalRawMetrics[impId] = {
         participantes: 0,
-        totalAlumnos: enrolledCountByImparticion[impId] || 0,
-        participacion: null,
+        totalAlumnos: totalAlumnosZero,
+        participacion: totalAlumnosZero > 0 ? 0 : null,
         itemScores: {},
+        itemDistributions: {},
         nota: null,
         notaPr: null,
         evalsCount: 0
@@ -419,12 +439,24 @@ export const buildDepartmentAnalytics = ({
       return;
     }
 
+    const scaleMin = template.scaleMin ?? 1;
+    const scaleMax = template.scaleMax ?? 6;
     const itemScores = {};
+    const finalItemDistributions = {};
     closedQuestions.forEach((q) => {
       const vals = evalsWithData
         .map((m) => m.itemScores?.[q.id])
         .filter((v) => v !== null && v !== undefined);
       itemScores[q.id] = vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+
+      const dist = {};
+      for (let s = scaleMin; s <= scaleMax; s++) {
+        dist[s] = evalsWithData.reduce(
+          (acc, m) => acc + Number(m.itemDistributions?.[q.id]?.[s] || 0),
+          0
+        );
+      }
+      finalItemDistributions[q.id] = dist;
     });
 
     const validAll = closedQuestions
@@ -451,6 +483,7 @@ export const buildDepartmentAnalytics = ({
       totalAlumnos: evalsWithData.reduce((acc, m) => acc + (m.totalAlumnos || 0), 0),
       participacion,
       itemScores,
+      itemDistributions: finalItemDistributions,
       nota,
       notaPr,
       evalsCount: evalsWithData.length
@@ -616,5 +649,58 @@ export const getScoreHeatmapStyle = (score) => {
   return {
     background: 'rgba(239, 68, 68, 0.28)',
     color: '#fca5a5'
+  };
+};
+
+/**
+ * Escala cromática para porcentajes de participación (ratio en [0..1]).
+ */
+export const getParticipationHeatmapStyle = (ratio) => {
+  if (ratio === null || ratio === undefined || Number.isNaN(ratio)) {
+    return {
+      background: 'rgba(255, 255, 255, 0.02)',
+      color: 'rgba(148, 163, 184, 0.45)',
+      fontWeight: '600'
+    };
+  }
+  if (ratio < 0.20) {
+    return {
+      background: 'rgba(239, 68, 68, 0.38)',
+      color: '#fecaca',
+      fontWeight: '800'
+    };
+  }
+  if (ratio < 0.35) {
+    return {
+      background: 'rgba(249, 115, 22, 0.28)',
+      color: '#fed7aa',
+      fontWeight: '700'
+    };
+  }
+  if (ratio < 0.50) {
+    return {
+      background: 'rgba(245, 158, 11, 0.22)',
+      color: '#fde68a',
+      fontWeight: '700'
+    };
+  }
+  if (ratio < 0.65) {
+    return {
+      background: 'rgba(132, 204, 22, 0.20)',
+      color: '#d9f99d',
+      fontWeight: '700'
+    };
+  }
+  if (ratio < 0.80) {
+    return {
+      background: 'rgba(16, 185, 129, 0.22)',
+      color: '#a7f3d0',
+      fontWeight: '700'
+    };
+  }
+  return {
+    background: 'rgba(16, 185, 129, 0.36)',
+    color: '#6ee7b7',
+    fontWeight: '800'
   };
 };

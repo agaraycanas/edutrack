@@ -78,6 +78,111 @@ function getCallerDisplayName(caller) {
   return full || caller?.data?.email || 'Docente';
 }
 
+const LOWERCASE_PARTICLES_SERVER = new Set([
+  'de', 'del', 'la', 'las', 'los', 'y', 'e', 'i',
+  'da', 'do', 'dos', 'das', 'van', 'von'
+]);
+
+const SPANISH_ACCENT_MAP_SERVER = {
+  sanchez: 'Sánchez',
+  saenz: 'Sáenz',
+  perez: 'Pérez',
+  victor: 'Víctor',
+  maria: 'María',
+  jose: 'José',
+  jesus: 'Jesús',
+  lopez: 'López',
+  martinez: 'Martínez',
+  garcia: 'García',
+  gonzalez: 'González',
+  rodriguez: 'Rodríguez',
+  fernandez: 'Fernández',
+  hernandez: 'Hernández',
+  gomez: 'Gómez',
+  jimenez: 'Jiménez',
+  diaz: 'Díaz',
+  alvarez: 'Álvarez',
+  gutierrez: 'Gutiérrez',
+  ramirez: 'Ramírez',
+  vazquez: 'Vázquez',
+  suarez: 'Suárez',
+  dominguez: 'Domínguez',
+  benitez: 'Benítez',
+  marquez: 'Márquez',
+  mendez: 'Méndez',
+  nunez: 'Núñez',
+  ibanez: 'Ibáñez',
+  martin: 'Martín',
+  marin: 'Marín',
+  cortes: 'Cortés',
+  leon: 'León',
+  ramon: 'Ramón',
+  tomas: 'Tomás',
+  andres: 'Andrés',
+  alvaro: 'Álvaro',
+  oscar: 'Óscar',
+  angel: 'Ángel',
+  angela: 'Ángela',
+  ines: 'Inés',
+  belen: 'Belén',
+  ruben: 'Rubén',
+  raul: 'Raúl',
+  hector: 'Héctor',
+  cesar: 'César',
+  felix: 'Félix',
+  ivan: 'Iván',
+  julian: 'Julián',
+  adrian: 'Adrián',
+  sebastian: 'Sebastián',
+  nicolas: 'Nicolás',
+  joaquin: 'Joaquín',
+  agustin: 'Agustín',
+  german: 'Germán',
+  sofia: 'Sofía',
+  lucia: 'Lucía',
+  rocio: 'Rocío',
+  monica: 'Mónica',
+  veronica: 'Verónica',
+  fatima: 'Fátima',
+  barbara: 'Bárbara',
+  matias: 'Matías',
+  elias: 'Elías',
+  catala: 'Catalá',
+  boigues: 'Boígues',
+  fontan: 'Fontán'
+};
+
+function normalizePersonNameServer(raw, { isSurname = false } = {}) {
+  if (!raw || typeof raw !== 'string') return '';
+  const cleaned = raw.trim().replace(/\s+/g, ' ');
+  if (!cleaned) return '';
+
+  return cleaned
+    .split(' ')
+    .map((word, index) => {
+      const lowerWord = word.toLocaleLowerCase('es-ES');
+      if (LOWERCASE_PARTICLES_SERVER.has(lowerWord) && (isSurname || index > 0)) {
+        return lowerWord;
+      }
+      if (/^m\.?ª$/i.test(word)) {
+        return word.includes('.') ? 'M.ª' : 'Mª';
+      }
+      return word
+        .split(/([-.'’])/)
+        .map((part) => {
+          if (!part || /^[-.'’]$/.test(part)) return part;
+          if (/^mª$/i.test(part)) return 'Mª';
+          const lower = part.toLocaleLowerCase('es-ES');
+          if (SPANISH_ACCENT_MAP_SERVER[lower]) {
+            return SPANISH_ACCENT_MAP_SERVER[lower];
+          }
+          return part.charAt(0).toLocaleUpperCase('es-ES') + lower.slice(1);
+        })
+        .join('');
+    })
+    .join(' ');
+}
+
 function computeInstanceEmailHash(secretData, cleanEmail) {
   if (secretData?.hashMode === 'chained_v2') {
     if (!secretData.groupSalt) {
@@ -2710,8 +2815,8 @@ export const completeTeacherRegistrationWithPassphrase = onCall(async (request) 
   }
 
   const { nombre, apellidos, passphrase } = request.data || {};
-  const cleanNombre = String(nombre || '').trim();
-  const cleanApellidos = String(apellidos || '').trim();
+  const cleanNombre = normalizePersonNameServer(String(nombre || ''));
+  const cleanApellidos = normalizePersonNameServer(String(apellidos || ''), { isSurname: true });
   if (!cleanNombre || !cleanApellidos) {
     throw new HttpsError('invalid-argument', 'Debes indicar tu nombre y apellidos.');
   }

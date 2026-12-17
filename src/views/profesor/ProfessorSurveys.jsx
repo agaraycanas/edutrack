@@ -37,6 +37,7 @@ import {
 } from '../../utils/surveyMetrics';
 import SurveyManageModal from '../../components/surveys/SurveyManageModal';
 import GroupSurveyShareModal from '../../components/surveys/GroupSurveyShareModal';
+import ItemDistributionModal from '../../components/surveys/ItemDistributionModal';
 import { PrivacyCryptoFooter } from '../../components/surveys/PrivacyCryptoModal';
 import { getRosterSummary } from '../../services/rosterService';
 
@@ -98,6 +99,14 @@ export default function ProfessorSurveys() {
     campanaTitulo: '',
     grupoId: '',
     grupoNombre: ''
+  });
+  const [distModal, setDistModal] = useState({
+    isOpen: false,
+    question: null,
+    score: null,
+    distribution: null,
+    contextTitle: '',
+    profesorNombre: ''
   });
 
   const template = DEFAULT_SURVEY_TEMPLATE;
@@ -300,13 +309,25 @@ export default function ProfessorSurveys() {
         .map((c) => perCampaign[c.id])
         .filter((m) => m && m.participantes > 0);
 
+      const scaleMin = template.scaleMin ?? 1;
+      const scaleMax = template.scaleMax ?? 6;
       const finalItemScores = {};
+      const finalItemDistributions = {};
       closedQuestions.forEach((q) => {
         const vals = withData
           .map((m) => m.itemScores[q.id])
           .filter((v) => v !== null && v !== undefined);
         finalItemScores[q.id] =
           vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+
+        const dist = {};
+        for (let s = scaleMin; s <= scaleMax; s++) {
+          dist[s] = withData.reduce(
+            (acc, m) => acc + Number(m.itemDistributions?.[q.id]?.[s] || 0),
+            0
+          );
+        }
+        finalItemDistributions[q.id] = dist;
       });
 
       const validAll = closedQuestions
@@ -376,6 +397,7 @@ export default function ProfessorSurveys() {
           totalAlumnos: avgTotalAlumnos,
           participacion: finalPart,
           itemScores: finalItemScores,
+          itemDistributions: finalItemDistributions,
           nota: finalNota,
           notaPr: finalNotaPr,
           notaTrend: finalNotaTrend,
@@ -968,9 +990,33 @@ export default function ProfessorSurveys() {
                             const trend = selectedMetrics.itemTrends?.[q.id];
                             const heat = getScoreHeatmapStyle(score);
                             const pct = score !== null && score !== undefined ? Math.min(100, Math.max(0, score * 10)) : 0;
+                            const hasScore = score !== null && score !== undefined;
+                            const viewLabel =
+                              selectedView === 'FINAL'
+                                ? 'FINAL (Media)'
+                                : campaigns.find((c) => c.id === selectedView)?.titulo || 'Evaluación';
+                            const openMainDistribution = () => {
+                              if (!hasScore) return;
+                              setDistModal({
+                                isOpen: true,
+                                question: q,
+                                score,
+                                distribution: selectedMetrics.itemDistributions?.[q.id] || {},
+                                contextTitle: `${selectedAssignment.asignaturaNombre} (${selectedAssignment.grupoNombre}) — ${viewLabel}`,
+                                profesorNombre: ''
+                              });
+                            };
 
                             return (
-                              <div key={q.id} style={styles.itemRow}>
+                              <div
+                                key={q.id}
+                                onClick={openMainDistribution}
+                                title={hasScore ? 'Pulsa para ver la distribución exacta de votos (1-6)' : undefined}
+                                style={{
+                                  ...styles.itemRow,
+                                  cursor: hasScore ? 'pointer' : 'default'
+                                }}
+                              >
                                 <div style={{ flex: 1, minWidth: '220px' }}>
                                   <div style={{ fontSize: '0.88rem', fontWeight: '600', color: 'var(--text-primary)' }}>
                                     {q.shortLabel}
@@ -984,20 +1030,33 @@ export default function ProfessorSurveys() {
                                 {selectedView === 'FINAL' && campaigns.length > 1 && (
                                   <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
                                     {campaigns.map((c) => {
-                                      const cScore =
-                                        moduleStatsByImp[selectedAssignment.id]?.perCampaign?.[c.id]
-                                          ?.itemScores?.[q.id];
+                                      const cMetrics = moduleStatsByImp[selectedAssignment.id]?.perCampaign?.[c.id];
+                                      const cScore = cMetrics?.itemScores?.[q.id];
+                                      const hasCampScore = cScore !== null && cScore !== undefined;
                                       return (
                                         <span
                                           key={c.id}
+                                          onClick={(e) => {
+                                            if (!hasCampScore) return;
+                                            e.stopPropagation();
+                                            setDistModal({
+                                              isOpen: true,
+                                              question: q,
+                                              score: cScore,
+                                              distribution: cMetrics?.itemDistributions?.[q.id] || {},
+                                              contextTitle: `${selectedAssignment.asignaturaNombre} (${selectedAssignment.grupoNombre}) — ${c.titulo}`,
+                                              profesorNombre: ''
+                                            });
+                                          }}
                                           style={{
                                             fontSize: '0.72rem',
                                             padding: '2px 6px',
                                             borderRadius: '6px',
                                             background: 'rgba(255,255,255,0.04)',
-                                            color: 'var(--text-secondary)'
+                                            color: 'var(--text-secondary)',
+                                            cursor: hasCampScore ? 'pointer' : 'default'
                                           }}
-                                          title={`${c.titulo}: ${formatScore(cScore)}`}
+                                          title={`${c.titulo}: ${formatScore(cScore)}${hasCampScore ? ' · Pulsa para ver votos (1-6)' : ''}`}
                                         >
                                           {c.titulo.substring(0, 6)}: <strong>{formatScore(cScore)}</strong>
                                         </span>
@@ -1143,6 +1202,27 @@ export default function ProfessorSurveys() {
         campanaTitulo={groupShareModal.campanaTitulo}
         grupoId={groupShareModal.grupoId}
         grupoNombre={groupShareModal.grupoNombre}
+      />
+
+      <ItemDistributionModal
+        isOpen={distModal.isOpen}
+        onClose={() =>
+          setDistModal({
+            isOpen: false,
+            question: null,
+            score: null,
+            distribution: null,
+            contextTitle: '',
+            profesorNombre: ''
+          })
+        }
+        question={distModal.question}
+        score={distModal.score}
+        distribution={distModal.distribution}
+        scaleMin={template.scaleMin ?? 1}
+        scaleMax={template.scaleMax ?? 6}
+        contextTitle={distModal.contextTitle}
+        profesorNombre={distModal.profesorNombre}
       />
     </div>
   );
