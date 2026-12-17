@@ -55,7 +55,8 @@ import {
   formatPercent,
   formatParticipationRatio,
   getScoreHeatmapStyle,
-  getProfessorSiglas
+  getProfessorSiglas,
+  parseGrupoInfo
 } from '../../utils/surveyMetrics';
 import { exportAnalyticsToExcel } from '../../utils/studentRosterUtils';
 import {
@@ -119,6 +120,7 @@ export default function DepartmentSurveys() {
   const [responses, setResponses] = useState([]);
   const [staffEmailsSet, setStaffEmailsSet] = useState(new Set());
   const [expandedCampIds, setExpandedCampIds] = useState(new Set());
+  const [expandedTreeKeys, setExpandedTreeKeys] = useState(new Set());
   const [manageModal, setManageModal] = useState({
     isOpen: false,
     instance: null,
@@ -854,6 +856,134 @@ export default function DepartmentSurveys() {
       else next.add(campId);
       return next;
     });
+  };
+
+  const toggleTreeKey = (key) => {
+    setExpandedTreeKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const buildCampaignHierarchy = (campInsts, campView) => {
+    const cyclesMap = new Map();
+
+    const sortedInsts = [...campInsts].sort((a, b) => {
+      const pa = parseGrupoInfo(a.grupoNombre);
+      const pb = parseGrupoInfo(b.grupoNombre);
+      if (pa.sortKey !== pb.sortKey) {
+        return pa.sortKey.localeCompare(pb.sortKey, 'es', { numeric: true });
+      }
+      return (a.asignaturaSigla || '').localeCompare(b.asignaturaSigla || '', 'es');
+    });
+
+    sortedInsts.forEach((inst) => {
+      const parsed = parseGrupoInfo(inst.grupoNombre);
+      const ciclo = parsed.ciclo || 'OTROS';
+      const cursoKey = parsed.cursoKey || ciclo;
+      const grupoNombre = inst.grupoNombre || 'Sin grupo';
+
+      if (!cyclesMap.has(ciclo)) {
+        cyclesMap.set(ciclo, {
+          ciclo,
+          coursesMap: new Map()
+        });
+      }
+      const cycleNode = cyclesMap.get(ciclo);
+
+      if (!cycleNode.coursesMap.has(cursoKey)) {
+        cycleNode.coursesMap.set(cursoKey, {
+          cursoKey,
+          ciclo,
+          nivel: parsed.nivel,
+          label: parsed.nivel !== 99 ? `${parsed.nivel}º ${ciclo}` : cursoKey,
+          groupsMap: new Map()
+        });
+      }
+      const courseNode = cycleNode.coursesMap.get(cursoKey);
+
+      if (!courseNode.groupsMap.has(grupoNombre)) {
+        courseNode.groupsMap.set(grupoNombre, {
+          grupoId: inst.grupoId || '',
+          grupoNombre,
+          sortKey: parsed.sortKey,
+          instances: []
+        });
+      }
+      courseNode.groupsMap.get(grupoNombre).instances.push(inst);
+    });
+
+    const avg = (arr) =>
+      arr.length > 0 ? arr.reduce((a, b) => a + b, 0) / arr.length : null;
+
+    return Array.from(cyclesMap.values())
+      .sort((a, b) => a.ciclo.localeCompare(b.ciclo, 'es', { numeric: true }))
+      .map((cycleNode) => {
+        const courses = Array.from(cycleNode.coursesMap.values())
+          .sort((a, b) => (a.nivel !== b.nivel ? a.nivel - b.nivel : a.cursoKey.localeCompare(b.cursoKey, 'es', { numeric: true })))
+          .map((courseNode) => {
+            const groups = Array.from(courseNode.groupsMap.values())
+              .sort((a, b) => a.sortKey.localeCompare(b.sortKey, 'es', { numeric: true }))
+              .map((groupNode) => {
+                const totalResps = groupNode.instances.reduce((acc, i) => acc + (i.respuestasCount || 0), 0);
+                const totalEnrolled = groupNode.instances.reduce((acc, i) => acc + (i.totalAlumnosSnapshot || 0), 0);
+                const pct = totalEnrolled > 0 ? Math.min(100, Math.round((totalResps / totalEnrolled) * 100)) : null;
+                const instNotas = groupNode.instances
+                  .map((i) => campView?.metricsByImp?.[i.imparticionId]?.nota)
+                  .filter((v) => v !== null && v !== undefined);
+                const media = campView?.mediaGrupo?.[groupNode.grupoNombre] ?? avg(instNotas);
+
+                return {
+                  ...groupNode,
+                  totalResps,
+                  totalEnrolled,
+                  pct,
+                  media
+                };
+              });
+
+            const totalResps = groups.reduce((acc, g) => acc + g.totalResps, 0);
+            const totalEnrolled = groups.reduce((acc, g) => acc + g.totalEnrolled, 0);
+            const pct = totalEnrolled > 0 ? Math.min(100, Math.round((totalResps / totalEnrolled) * 100)) : null;
+            const groupMedias = groups.map((g) => g.media).filter((v) => v !== null && v !== undefined);
+            const media = campView?.mediaCurso?.[courseNode.cursoKey] ?? avg(groupMedias);
+            const modulesCount = groups.reduce((acc, g) => acc + g.instances.length, 0);
+
+            return {
+              cursoKey: courseNode.cursoKey,
+              ciclo: courseNode.ciclo,
+              nivel: courseNode.nivel,
+              label: courseNode.label,
+              groups,
+              modulesCount,
+              totalResps,
+              totalEnrolled,
+              pct,
+              media
+            };
+          });
+
+        const totalResps = courses.reduce((acc, c) => acc + c.totalResps, 0);
+        const totalEnrolled = courses.reduce((acc, c) => acc + c.totalEnrolled, 0);
+        const pct = totalEnrolled > 0 ? Math.min(100, Math.round((totalResps / totalEnrolled) * 100)) : null;
+        const courseMedias = courses.map((c) => c.media).filter((v) => v !== null && v !== undefined);
+        const media = avg(courseMedias);
+        const groupsCount = courses.reduce((acc, c) => acc + c.groups.length, 0);
+        const modulesCount = courses.reduce((acc, c) => acc + c.modulesCount, 0);
+
+        return {
+          ciclo: cycleNode.ciclo,
+          courses,
+          groupsCount,
+          modulesCount,
+          totalResps,
+          totalEnrolled,
+          pct,
+          media
+        };
+      });
   };
 
   const handleCopyStudentLink = async () => {
@@ -1763,16 +1893,6 @@ export default function DepartmentSurveys() {
 
                       <button
                         type="button"
-                        className="btn-icon"
-                        style={{ ...styles.cardActionIcon, color: '#cbd5e1', background: 'rgba(255, 255, 255, 0.06)' }}
-                        title={isExpanded ? 'Ocultar módulos' : 'Gestionar módulos (abrir, QR, rehabilitar, rehacer, cerrar)'}
-                        onClick={() => toggleExpandCampaign(camp.id)}
-                      >
-                        {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                      </button>
-
-                      <button
-                        type="button"
                         className="btn-delete"
                         style={{ width: '34px', height: '34px', minWidth: '34px', minHeight: '34px' }}
                         title="Eliminar convocatoria"
@@ -1784,6 +1904,16 @@ export default function DepartmentSurveys() {
                           <polyline points="3 6 5 6 21 6"></polyline>
                           <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
                         </svg>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="btn-icon"
+                        style={{ ...styles.cardActionIcon, color: '#cbd5e1', background: 'rgba(255, 255, 255, 0.06)' }}
+                        title={isExpanded ? 'Ocultar módulos' : 'Gestionar módulos (abrir, QR, rehabilitar, rehacer, cerrar)'}
+                        onClick={() => toggleExpandCampaign(camp.id)}
+                      >
+                        {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
                       </button>
                     </div>
                   </div>
@@ -1866,91 +1996,455 @@ export default function DepartmentSurveys() {
                         );
                       })()}
 
-                      {[...campInsts]
-                        .sort((a, b) => {
-                          const gCmp = (a.grupoNombre || '').localeCompare(b.grupoNombre || '', 'es', { numeric: true });
-                          if (gCmp !== 0) return gCmp;
-                          return (a.asignaturaSigla || '').localeCompare(b.asignaturaSigla || '', 'es');
-                        })
-                        .map((inst) => {
-                          const instOpen = inst.estado === 'abierta';
-                          const instClosed = inst.estado === 'cerrada';
+                      {(() => {
+                        const hierarchy = buildCampaignHierarchy(campInsts, campView);
+                        const renderMetricsBadges = (resps, enrolled, pctVal, mediaVal) => {
+                          const heat = getScoreHeatmapStyle(mediaVal);
                           return (
-                            <div
-                              key={inst.id}
-                              style={{
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                alignItems: 'center',
-                                flexWrap: 'wrap',
-                                gap: '0.6rem',
-                                padding: '0.55rem 0.8rem',
-                                borderRadius: '9px',
-                                background: 'rgba(255,255,255,0.025)',
-                                border: '1px solid rgba(255,255,255,0.06)'
-                              }}
-                            >
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', fontSize: '0.84rem' }}>
-                                <strong style={{ color: '#a5b4fc' }}>{inst.asignaturaSigla}</strong>
-                                <span>{inst.grupoNombre}</span>
-                                <span style={{ color: 'var(--text-secondary)', fontSize: '0.78rem' }}>
-                                  · {inst.profesorNombre}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                              <div
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '0.45rem',
+                                  padding: '0.2rem 0.55rem',
+                                  borderRadius: '7px',
+                                  background: 'rgba(255,255,255,0.04)',
+                                  border: '1px solid rgba(255,255,255,0.08)',
+                                  fontSize: '0.76rem',
+                                  color: '#cbd5e1'
+                                }}
+                                title="Participación (encuestas realizadas / posibles)"
+                              >
+                                <span style={{ fontWeight: '600' }}>
+                                  {enrolled > 0 ? `${resps}/${enrolled}` : `${resps}`}
                                 </span>
-                                <span
-                                  className="badge"
-                                  style={{
-                                    fontSize: '0.7rem',
-                                    background: instOpen
-                                      ? 'rgba(16, 185, 129, 0.16)'
-                                      : instClosed
-                                      ? 'rgba(148, 163, 184, 0.16)'
-                                      : 'rgba(245, 158, 11, 0.16)',
-                                    color: instOpen ? '#34d399' : instClosed ? '#cbd5e1' : '#fbbf24'
-                                  }}
-                                >
-                                  {instOpen ? 'Abierta' : instClosed ? 'Cerrada y purgada' : 'Sin abrir (sin censo)'}
-                                </span>
-                                <span style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
-                                  {inst.respuestasCount || 0}
-                                  {inst.totalAlumnosSnapshot > 0 ? `/${inst.totalAlumnosSnapshot}` : ''} votos
-                                </span>
-                                {instOpen && inst.publicCode && (
-                                  <code style={{ fontSize: '0.74rem', padding: '1px 6px', borderRadius: '5px', background: 'rgba(59,130,246,0.14)', color: '#93c5fd' }}>
-                                    {inst.publicCode}
-                                  </code>
+                                {pctVal !== null && (
+                                  <>
+                                    <span style={{ color: '#34d399', fontWeight: '700' }}>({pctVal}%)</span>
+                                    <span
+                                      style={{
+                                        display: 'inline-block',
+                                        width: '44px',
+                                        height: '5px',
+                                        borderRadius: '4px',
+                                        background: 'rgba(255,255,255,0.08)',
+                                        overflow: 'hidden'
+                                      }}
+                                    >
+                                      <span
+                                        style={{
+                                          display: 'block',
+                                          height: '100%',
+                                          width: `${pctVal}%`,
+                                          background: isOpen
+                                            ? 'linear-gradient(90deg, #10b981, #34d399)'
+                                            : '#94a3b8'
+                                        }}
+                                      />
+                                    </span>
+                                  </>
                                 )}
                               </div>
 
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-                                <button
-                                  type="button"
-                                  className="btn-secondary"
-                                  style={{ padding: '0.32rem 0.68rem', fontSize: '0.76rem', gap: '5px' }}
-                                  onClick={() =>
-                                    setManageModal({ isOpen: true, instance: inst, initialMode: null })
-                                  }
-                                >
-                                  <SlidersHorizontal size={13} />
-                                  {instOpen ? 'Gestionar / QR' : instClosed ? 'Rehacer' : 'Abrir encuesta'}
-                                </button>
-                                {instOpen && (
-                                  <button
-                                    type="button"
-                                    className="btn-secondary"
-                                    style={{ padding: '0.32rem 0.62rem', fontSize: '0.76rem', gap: '4px', color: '#fbbf24' }}
-                                    title="Cerrar y purgar este módulo ahora"
-                                    onClick={() =>
-                                      setManageModal({ isOpen: true, instance: inst, initialMode: 'close' })
-                                    }
-                                  >
-                                    <Lock size={13} />
-                                    Cerrar
-                                  </button>
-                                )}
-                              </div>
+                              <span
+                                className="badge"
+                                style={{
+                                  fontSize: '0.74rem',
+                                  fontWeight: '700',
+                                  background: mediaVal !== null ? heat.background : 'rgba(148, 163, 184, 0.1)',
+                                  color: mediaVal !== null ? heat.color : '#94a3b8',
+                                  borderColor: mediaVal !== null ? 'rgba(255,255,255,0.12)' : 'rgba(148, 163, 184, 0.2)'
+                                }}
+                                title="Nota media obtenida en este nivel"
+                              >
+                                Media: {formatScore(mediaVal)}
+                              </span>
                             </div>
                           );
-                        })}
+                        };
+
+                        return hierarchy.map((cycleNode) => {
+                          const cycleKey = `camp:${camp.id}|ciclo:${cycleNode.ciclo}`;
+                          const cycleExpanded = expandedTreeKeys.has(cycleKey);
+                          const cStyle = getCycleStyle(cycleNode.ciclo);
+
+                          return (
+                            <div
+                              key={cycleKey}
+                              style={{
+                                borderRadius: '12px',
+                                background: 'rgba(255,255,255,0.02)',
+                                border: `1px solid ${cycleExpanded ? cStyle.border : 'rgba(255,255,255,0.08)'}`,
+                                borderLeft: `4px solid ${cStyle.border}`,
+                                overflow: 'hidden'
+                              }}
+                            >
+                              {/* Nivel 1: Ciclo */}
+                              <div
+                                role="button"
+                                tabIndex={0}
+                                onClick={() => toggleTreeKey(cycleKey)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    toggleTreeKey(cycleKey);
+                                  }
+                                }}
+                                style={{
+                                  display: 'flex',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  flexWrap: 'wrap',
+                                  gap: '0.65rem',
+                                  padding: '0.7rem 0.9rem',
+                                  cursor: 'pointer',
+                                  background: cycleExpanded ? 'rgba(255,255,255,0.03)' : 'transparent'
+                                }}
+                              >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                                  <span
+                                    className="badge"
+                                    style={{
+                                      fontSize: '0.84rem',
+                                      fontWeight: '800',
+                                      padding: '0.2rem 0.65rem',
+                                      background: cStyle.bg,
+                                      borderColor: cStyle.border,
+                                      color: cStyle.text,
+                                      letterSpacing: '0.03em'
+                                    }}
+                                  >
+                                    {cycleNode.ciclo}
+                                  </span>
+                                  <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                                    {cycleNode.courses.length} {cycleNode.courses.length === 1 ? 'curso' : 'cursos'} · {cycleNode.groupsCount} {cycleNode.groupsCount === 1 ? 'grupo' : 'grupos'} · {cycleNode.modulesCount} {cycleNode.modulesCount === 1 ? 'módulo' : 'módulos'}
+                                  </span>
+                                </div>
+
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                                  {renderMetricsBadges(cycleNode.totalResps, cycleNode.totalEnrolled, cycleNode.pct, cycleNode.media)}
+                                  <span
+                                    style={{
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                      width: '28px',
+                                      height: '28px',
+                                      borderRadius: '8px',
+                                      background: 'rgba(255,255,255,0.06)',
+                                      color: '#cbd5e1'
+                                    }}
+                                    title={cycleExpanded ? 'Colapsar ciclo' : 'Desplegar ciclo'}
+                                  >
+                                    {cycleExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {/* Nivel 2: Cursos del ciclo */}
+                              {cycleExpanded && (
+                                <div
+                                  style={{
+                                    padding: '0.55rem 0.75rem 0.75rem 1.15rem',
+                                    borderTop: '1px solid rgba(255,255,255,0.06)',
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    gap: '0.5rem'
+                                  }}
+                                >
+                                  {cycleNode.courses.map((courseNode) => {
+                                    const courseKey = `camp:${camp.id}|curso:${courseNode.cursoKey}`;
+                                    const courseExpanded = expandedTreeKeys.has(courseKey);
+
+                                    return (
+                                      <div
+                                        key={courseKey}
+                                        style={{
+                                          borderRadius: '10px',
+                                          background: 'rgba(255,255,255,0.025)',
+                                          border: '1px solid rgba(255,255,255,0.07)',
+                                          borderLeft: `3px solid ${cStyle.border}`,
+                                          overflow: 'hidden'
+                                        }}
+                                      >
+                                        <div
+                                          role="button"
+                                          tabIndex={0}
+                                          onClick={() => toggleTreeKey(courseKey)}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter' || e.key === ' ') {
+                                              e.preventDefault();
+                                              toggleTreeKey(courseKey);
+                                            }
+                                          }}
+                                          style={{
+                                            display: 'flex',
+                                            justifyContent: 'space-between',
+                                            alignItems: 'center',
+                                            flexWrap: 'wrap',
+                                            gap: '0.6rem',
+                                            padding: '0.58rem 0.8rem',
+                                            cursor: 'pointer',
+                                            background: courseExpanded ? 'rgba(255,255,255,0.025)' : 'transparent'
+                                          }}
+                                        >
+                                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
+                                            <strong style={{ fontSize: '0.9rem', color: cStyle.text }}>
+                                              {courseNode.label}
+                                            </strong>
+                                            <span style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                                              {courseNode.groups.length} {courseNode.groups.length === 1 ? 'grupo' : 'grupos'} · {courseNode.modulesCount} {courseNode.modulesCount === 1 ? 'módulo' : 'módulos'}
+                                            </span>
+                                          </div>
+
+                                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
+                                            {renderMetricsBadges(courseNode.totalResps, courseNode.totalEnrolled, courseNode.pct, courseNode.media)}
+                                            <span
+                                              style={{
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'center',
+                                                width: '26px',
+                                                height: '26px',
+                                                borderRadius: '7px',
+                                                background: 'rgba(255,255,255,0.05)',
+                                                color: '#cbd5e1'
+                                              }}
+                                              title={courseExpanded ? 'Colapsar curso' : 'Desplegar curso'}
+                                            >
+                                              {courseExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                                            </span>
+                                          </div>
+                                        </div>
+
+                                        {/* Nivel 3: Grupos del curso */}
+                                        {courseExpanded && (
+                                          <div
+                                            style={{
+                                              padding: '0.5rem 0.65rem 0.65rem 1.05rem',
+                                              borderTop: '1px solid rgba(255,255,255,0.06)',
+                                              display: 'flex',
+                                              flexDirection: 'column',
+                                              gap: '0.45rem'
+                                            }}
+                                          >
+                                            {courseNode.groups.map((groupNode) => {
+                                              const groupKey = `camp:${camp.id}|grupo:${groupNode.grupoNombre}`;
+                                              const groupExpanded = expandedTreeKeys.has(groupKey);
+
+                                              return (
+                                                <div
+                                                  key={groupKey}
+                                                  style={{
+                                                    borderRadius: '9px',
+                                                    background: 'rgba(15, 23, 42, 0.35)',
+                                                    border: '1px solid rgba(255,255,255,0.07)',
+                                                    overflow: 'hidden'
+                                                  }}
+                                                >
+                                                  <div
+                                                    role="button"
+                                                    tabIndex={0}
+                                                    onClick={() => toggleTreeKey(groupKey)}
+                                                    onKeyDown={(e) => {
+                                                      if (e.key === 'Enter' || e.key === ' ') {
+                                                        e.preventDefault();
+                                                        toggleTreeKey(groupKey);
+                                                      }
+                                                    }}
+                                                    style={{
+                                                      display: 'flex',
+                                                      justifyContent: 'space-between',
+                                                      alignItems: 'center',
+                                                      flexWrap: 'wrap',
+                                                      gap: '0.55rem',
+                                                      padding: '0.52rem 0.75rem',
+                                                      cursor: 'pointer',
+                                                      background: groupExpanded ? 'rgba(255,255,255,0.025)' : 'transparent'
+                                                    }}
+                                                  >
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
+                                                      <strong style={{ fontSize: '0.86rem', color: '#e2e8f0' }}>
+                                                        {groupNode.grupoNombre}
+                                                      </strong>
+                                                      <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                                                        {groupNode.instances.length} {groupNode.instances.length === 1 ? 'módulo' : 'módulos'}
+                                                      </span>
+                                                    </div>
+
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                                      {renderMetricsBadges(groupNode.totalResps, groupNode.totalEnrolled, groupNode.pct, groupNode.media)}
+                                                      {isOpen && groupNode.grupoId && (
+                                                        <button
+                                                          type="button"
+                                                          className="btn-secondary"
+                                                          style={{
+                                                            padding: '0.22rem 0.5rem',
+                                                            fontSize: '0.72rem',
+                                                            gap: '4px',
+                                                            borderColor: 'rgba(99, 102, 241, 0.35)',
+                                                            color: '#e0e7ff'
+                                                          }}
+                                                          title={`Ver enlace y QR único para todos los módulos abiertos de ${groupNode.grupoNombre}`}
+                                                          onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            setGroupShareModal({
+                                                              isOpen: true,
+                                                              campanaId: camp.id,
+                                                              campanaTitulo: camp.titulo,
+                                                              grupoId: groupNode.grupoId,
+                                                              grupoNombre: groupNode.grupoNombre
+                                                            });
+                                                          }}
+                                                        >
+                                                          <QrCode size={12} /> QR
+                                                        </button>
+                                                      )}
+                                                      <span
+                                                        style={{
+                                                          display: 'inline-flex',
+                                                          alignItems: 'center',
+                                                          justifyContent: 'center',
+                                                          width: '24px',
+                                                          height: '24px',
+                                                          borderRadius: '6px',
+                                                          background: 'rgba(255,255,255,0.05)',
+                                                          color: '#cbd5e1'
+                                                        }}
+                                                        title={groupExpanded ? 'Colapsar grupo' : 'Desplegar grupo'}
+                                                      >
+                                                        {groupExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                                                      </span>
+                                                    </div>
+                                                  </div>
+
+                                                  {/* Nivel 4: Módulos del grupo */}
+                                                  {groupExpanded && (
+                                                    <div
+                                                      style={{
+                                                        padding: '0.45rem 0.6rem 0.6rem 0.9rem',
+                                                        borderTop: '1px solid rgba(255,255,255,0.06)',
+                                                        display: 'flex',
+                                                        flexDirection: 'column',
+                                                        gap: '0.4rem'
+                                                      }}
+                                                    >
+                                                      {groupNode.instances.map((inst) => {
+                                                        const instOpen = inst.estado === 'abierta';
+                                                        const instClosed = inst.estado === 'cerrada';
+                                                        const instResps = inst.respuestasCount || 0;
+                                                        const instEnrolled = inst.totalAlumnosSnapshot || 0;
+                                                        const instPct =
+                                                          instEnrolled > 0
+                                                            ? Math.min(100, Math.round((instResps / instEnrolled) * 100))
+                                                            : null;
+                                                        const instNota = campView?.metricsByImp?.[inst.imparticionId]?.nota ?? null;
+                                                        const instHeat = getScoreHeatmapStyle(instNota);
+
+                                                        return (
+                                                          <div
+                                                            key={inst.id}
+                                                            style={{
+                                                              display: 'flex',
+                                                              justifyContent: 'space-between',
+                                                              alignItems: 'center',
+                                                              flexWrap: 'wrap',
+                                                              gap: '0.6rem',
+                                                              padding: '0.5rem 0.75rem',
+                                                              borderRadius: '8px',
+                                                              background: 'rgba(255,255,255,0.025)',
+                                                              border: '1px solid rgba(255,255,255,0.06)'
+                                                            }}
+                                                          >
+                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', fontSize: '0.84rem' }}>
+                                                              <strong style={{ color: '#a5b4fc' }}>{inst.asignaturaSigla}</strong>
+                                                              <span style={{ color: 'var(--text-secondary)', fontSize: '0.78rem' }}>
+                                                                · {inst.profesorNombre}
+                                                              </span>
+                                                              <span
+                                                                className="badge"
+                                                                style={{
+                                                                  fontSize: '0.7rem',
+                                                                  background: instOpen
+                                                                    ? 'rgba(16, 185, 129, 0.16)'
+                                                                    : instClosed
+                                                                    ? 'rgba(148, 163, 184, 0.16)'
+                                                                    : 'rgba(245, 158, 11, 0.16)',
+                                                                  color: instOpen ? '#34d399' : instClosed ? '#cbd5e1' : '#fbbf24'
+                                                                }}
+                                                              >
+                                                                {instOpen ? 'Abierta' : instClosed ? 'Cerrada y purgada' : 'Sin abrir (sin censo)'}
+                                                              </span>
+                                                              <span style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                                                                {instResps}
+                                                                {instEnrolled > 0 ? `/${instEnrolled}` : ''} votos
+                                                                {instPct !== null ? ` (${instPct}%)` : ''}
+                                                              </span>
+                                                              <span
+                                                                className="badge"
+                                                                style={{
+                                                                  fontSize: '0.71rem',
+                                                                  fontWeight: '700',
+                                                                  background: instNota !== null ? instHeat.background : 'rgba(148, 163, 184, 0.1)',
+                                                                  color: instNota !== null ? instHeat.color : '#94a3b8'
+                                                                }}
+                                                              >
+                                                                Media: {formatScore(instNota)}
+                                                              </span>
+                                                              {instOpen && inst.publicCode && (
+                                                                <code style={{ fontSize: '0.74rem', padding: '1px 6px', borderRadius: '5px', background: 'rgba(59,130,246,0.14)', color: '#93c5fd' }}>
+                                                                  {inst.publicCode}
+                                                                </code>
+                                                              )}
+                                                            </div>
+
+                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                                                              <button
+                                                                type="button"
+                                                                className="btn-secondary"
+                                                                style={{ padding: '0.32rem 0.68rem', fontSize: '0.76rem', gap: '5px' }}
+                                                                onClick={() =>
+                                                                  setManageModal({ isOpen: true, instance: inst, initialMode: null })
+                                                                }
+                                                              >
+                                                                <SlidersHorizontal size={13} />
+                                                                {instOpen ? 'Gestionar / QR' : instClosed ? 'Rehacer' : 'Abrir encuesta'}
+                                                              </button>
+                                                              {instOpen && (
+                                                                <button
+                                                                  type="button"
+                                                                  className="btn-secondary"
+                                                                  style={{ padding: '0.32rem 0.62rem', fontSize: '0.76rem', gap: '4px', color: '#fbbf24' }}
+                                                                  title="Cerrar y purgar este módulo ahora"
+                                                                  onClick={() =>
+                                                                    setManageModal({ isOpen: true, instance: inst, initialMode: 'close' })
+                                                                  }
+                                                                >
+                                                                  <Lock size={13} />
+                                                                  Cerrar
+                                                                </button>
+                                                              )}
+                                                            </div>
+                                                          </div>
+                                                        );
+                                                      })}
+                                                    </div>
+                                                  )}
+                                                </div>
+                                              );
+                                            })}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        });
+                      })()}
                     </div>
                   )}
                 </div>

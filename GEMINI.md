@@ -5,7 +5,9 @@ Este archivo se carga automáticamente al abrir el repositorio **EduTrack** en A
 ## Reglas de Interacción (Obligatorias)
 
 1. **Imágenes sin texto**: Si el usuario envía una o varias imágenes **sin texto**, responde únicamente con la frase **"Esperando audio"** y no realices ninguna otra acción.
-2. **Comandos Git**: Cuando el usuario pida "Haz commit" (o similar), ejecuta siempre el flujo completo: `git add .`, `git commit -m "mensaje"` y `git push`.
+2. **Comandos Git y Deploy**:
+   - Cuando el usuario pida "Haz commit" (o similar), ejecuta siempre el flujo completo: `git add .`, `git commit -m "mensaje"` y `git push`.
+   - **`cpd`** (*Commit + Push + Deploy*): Ejecuta el flujo completo de `git add .`, `git commit -m "mensaje"`, `git push`, `npm run build` y despliegue en Firebase (`firebase deploy --only hosting`, o incluir `functions`/`firestore:rules`/`storage` si hubo cambios en ellos).
    - **Etiquetas de ubicación**: Cuando se conozca desde qué equipo/ubicación se trabaja, incluir la etiqueta correspondiente (en el mensaje de commit o en `CONTINUATION_NOTES.md`):
      - Trabajo (IES): **`Taller DAW2`**, **`Taller DAW1`**, y equipo del departamento *(etiqueta pendiente de confirmar por el usuario cuando trabaje desde allí)*.
      - Casa: **`Estudio`** y **`Portátil`**.
