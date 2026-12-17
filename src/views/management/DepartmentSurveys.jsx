@@ -40,7 +40,9 @@ import { PrivacyCryptoFooter } from '../../components/surveys/PrivacyCryptoModal
 import {
   openCampaignInstancesFromRoster,
   closeAndPurgeCampaign,
-  deleteCampaignSecure
+  deleteCampaignSecure,
+  getOrCreateGroupSurveyLink,
+  buildGroupSurveyUrl
 } from '../../services/surveyService';
 import {
   DEFAULT_SURVEY_TEMPLATE,
@@ -172,6 +174,8 @@ export default function DepartmentSurveys() {
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copyingAllLinksCampId, setCopyingAllLinksCampId] = useState(null);
+  const [copiedAllLinksCampId, setCopiedAllLinksCampId] = useState(null);
   const [toast, setToast] = useState(null);
 
   const showToast = (message, type = 'success') => {
@@ -984,6 +988,108 @@ export default function DepartmentSurveys() {
           media
         };
       });
+  };
+
+  const copyTextToClipboard = async (text) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fallback para navegadores donde expira el gesto tras llamadas asíncronas
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  };
+
+  const handleCopyAllGroupLinks = async (camp, campGroups) => {
+    if (!camp?.id || !Array.isArray(campGroups) || campGroups.length === 0) return;
+    if (copyingAllLinksCampId === camp.id) return;
+
+    setCopyingAllLinksCampId(camp.id);
+    try {
+      const results = await Promise.allSettled(
+        campGroups.map(async (grp) => {
+          const res = await getOrCreateGroupSurveyLink({
+            campanaId: camp.id,
+            grupoId: grp.grupoId
+          });
+          if (!res?.groupCode) {
+            throw new Error(`Sin enlace para ${grp.grupoNombre}`);
+          }
+          return {
+            grupoNombre: res.grupoNombre || grp.grupoNombre,
+            url: buildGroupSurveyUrl(res.groupCode)
+          };
+        })
+      );
+
+      const resolvedLinks = results
+        .filter((r) => r.status === 'fulfilled' && r.value?.url)
+        .map((r) => r.value);
+
+      if (resolvedLinks.length === 0) {
+        showToast('No se pudo obtener ningún enlace de grupo para esta convocatoria.', 'error');
+        return;
+      }
+
+      const campaignLabel = camp.cursoAcademicoLabel
+        ? `${camp.titulo} (Curso ${camp.cursoAcademicoLabel})`
+        : camp.titulo;
+
+      const linksBlock = resolvedLinks
+        .map(({ grupoNombre, url }) => `${grupoNombre}\n${url}`)
+        .join('\n\n');
+
+      const emailText = [
+        'Buenos días,',
+        '',
+        `Ya están disponibles las encuestas de evaluación docente para la ${campaignLabel}.`,
+        '',
+        'Cada tutor que publique en su aula virtual el enlace de su grupo o bien que lo envíe a sus alumnos a través de correo electrónico.',
+        '',
+        'Mediante ese enlace cada alumno podrá realizar TODAS las encuestas correspondientes a los módulos que cursa actualmente.',
+        '',
+        'LISTADO de ENLACES',
+        '------------------------',
+        linksBlock
+      ].join('\n');
+
+      const copied = await copyTextToClipboard(emailText);
+      if (!copied) {
+        showToast('No se pudo copiar automáticamente al portapapeles.', 'error');
+        return;
+      }
+
+      setCopiedAllLinksCampId(camp.id);
+      setTimeout(() => {
+        setCopiedAllLinksCampId((prev) => (prev === camp.id ? null : prev));
+      }, 2500);
+
+      const failedCount = campGroups.length - resolvedLinks.length;
+      if (failedCount > 0) {
+        showToast(
+          `Texto copiado con ${resolvedLinks.length} de ${campGroups.length} enlaces (${failedCount} grupo${failedCount === 1 ? '' : 's'} sin encuestas abiertas).`
+        );
+      } else {
+        showToast(
+          `Correo con los ${resolvedLinks.length} enlaces de ${camp.titulo} copiado al portapapeles.`
+        );
+      }
+    } catch (err) {
+      showToast(err.message || 'No se pudieron obtener los enlaces de los grupos.', 'error');
+    } finally {
+      setCopyingAllLinksCampId(null);
+    }
   };
 
   const handleCopyStudentLink = async () => {
@@ -1949,13 +2055,15 @@ export default function DepartmentSurveys() {
                           .sort((a, b) => a.grupoNombre.localeCompare(b.grupoNombre, 'es', { numeric: true }));
 
                         if (campGroups.length === 0) return null;
+                        const gridCols = campGroups.length > 2 ? Math.ceil(campGroups.length / 2) : campGroups.length;
+                        const isCopyingAll = copyingAllLinksCampId === camp.id;
+                        const isCopiedAll = copiedAllLinksCampId === camp.id;
                         return (
                           <div
                             style={{
                               display: 'flex',
-                              alignItems: 'center',
-                              gap: '0.45rem',
-                              flexWrap: 'wrap',
+                              flexDirection: 'column',
+                              gap: '0.5rem',
                               padding: '0.6rem 0.75rem',
                               marginBottom: '0.35rem',
                               borderRadius: '9px',
@@ -1963,35 +2071,70 @@ export default function DepartmentSurveys() {
                               border: '1px solid rgba(99, 102, 241, 0.24)'
                             }}
                           >
-                            <span style={{ fontSize: '0.76rem', fontWeight: '700', color: '#c7d2fe', marginRight: '0.25rem' }}>
-                              Enlaces QR por grupo:
-                            </span>
-                            {campGroups.map((grp) => (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
+                              <span style={{ fontSize: '0.76rem', fontWeight: '700', color: '#c7d2fe' }}>
+                                Enlaces QR por grupo:
+                              </span>
                               <button
-                                key={`${camp.id}__${grp.grupoId}`}
                                 type="button"
                                 className="btn-secondary"
+                                disabled={isCopyingAll}
                                 style={{
-                                  padding: '0.28rem 0.65rem',
-                                  fontSize: '0.75rem',
+                                  padding: '0.2rem 0.58rem',
+                                  fontSize: '0.73rem',
                                   gap: '5px',
-                                  borderColor: 'rgba(99, 102, 241, 0.35)',
-                                  color: '#e0e7ff'
+                                  borderColor: isCopiedAll
+                                    ? 'rgba(52, 211, 153, 0.55)'
+                                    : 'rgba(129, 140, 248, 0.5)',
+                                  background: isCopiedAll
+                                    ? 'rgba(16, 185, 129, 0.16)'
+                                    : 'rgba(99, 102, 241, 0.22)',
+                                  color: isCopiedAll ? '#6ee7b7' : '#e0e7ff',
+                                  fontWeight: '600'
                                 }}
-                                title={`Ver enlace y QR único para todos los módulos abiertos de ${grp.grupoNombre}`}
-                                onClick={() =>
-                                  setGroupShareModal({
-                                    isOpen: true,
-                                    campanaId: camp.id,
-                                    campanaTitulo: camp.titulo,
-                                    grupoId: grp.grupoId,
-                                    grupoNombre: grp.grupoNombre
-                                  })
-                                }
+                                title={`Copiar correo con todos los enlaces de grupo para ${camp.titulo}`}
+                                onClick={() => handleCopyAllGroupLinks(camp, campGroups)}
                               >
-                                <QrCode size={13} /> Enlace QR · {grp.grupoNombre}
+                                {isCopiedAll ? <Check size={12} /> : <Copy size={12} />}
+                                {isCopyingAll ? 'Copiando...' : isCopiedAll ? 'Copiado' : 'Todos'}
                               </button>
-                            ))}
+                            </div>
+                            <div
+                              style={{
+                                display: 'grid',
+                                gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))`,
+                                gap: '0.4rem'
+                              }}
+                            >
+                              {campGroups.map((grp) => (
+                                <button
+                                  key={`${camp.id}__${grp.grupoId}`}
+                                  type="button"
+                                  className="btn-secondary"
+                                  style={{
+                                    width: '100%',
+                                    justifyContent: 'center',
+                                    padding: '0.26rem 0.5rem',
+                                    fontSize: '0.74rem',
+                                    gap: '5px',
+                                    borderColor: 'rgba(99, 102, 241, 0.35)',
+                                    color: '#e0e7ff'
+                                  }}
+                                  title={`Ver enlace y QR único para todos los módulos abiertos de ${grp.grupoNombre}`}
+                                  onClick={() =>
+                                    setGroupShareModal({
+                                      isOpen: true,
+                                      campanaId: camp.id,
+                                      campanaTitulo: camp.titulo,
+                                      grupoId: grp.grupoId,
+                                      grupoNombre: grp.grupoNombre
+                                    })
+                                  }
+                                >
+                                  <QrCode size={12} /> {grp.grupoNombre}
+                                </button>
+                              ))}
+                            </div>
                           </div>
                         );
                       })()}

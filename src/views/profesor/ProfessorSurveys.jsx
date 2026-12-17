@@ -657,9 +657,9 @@ export default function ProfessorSurveys() {
                         type="button"
                         className="btn-secondary"
                         style={{
-                          padding: '0.38rem 0.78rem',
-                          fontSize: '0.8rem',
-                          gap: '6px',
+                          padding: '0.28rem 0.6rem',
+                          fontSize: '0.78rem',
+                          gap: '5px',
                           borderColor: 'rgba(99, 102, 241, 0.35)',
                           background: 'rgba(99, 102, 241, 0.1)',
                           color: '#e0e7ff'
@@ -675,8 +675,8 @@ export default function ProfessorSurveys() {
                           })
                         }
                       >
-                        <QrCode size={14} />
-                        Enlace QR · {grp.grupoNombre}
+                        <QrCode size={13} />
+                        {grp.grupoNombre}
                       </button>
                     ))}
                   </div>
