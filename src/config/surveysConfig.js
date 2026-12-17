@@ -53,6 +53,28 @@ export const formatStudentEmail = (rawInput) => {
 
 export const DEFAULT_TEMPLATE_ID = 'estandar_calidad_docente';
 
+export const DEFAULT_ITEM_WEIGHTS = {
+  ex: 2,
+  prof: 2,
+  dur: 2,
+  teo: 2,
+  prac: 2,
+  eva: 2,
+  aula: 2,
+  dom: 3,
+  exp: 3,
+  rdud: 3,
+  mot: 2,
+  est: 2,
+  asis: 1
+};
+
+export const getQuestionWeight = (q) => {
+  const w = Number(q?.weight);
+  if (w === 1 || w === 2 || w === 3) return w;
+  return DEFAULT_ITEM_WEIGHTS[q?.id] ?? 2;
+};
+
 /**
  * Plantilla estándar de evaluación de la calidad docente (13 ítems cerrados 1-6 + 3 abiertos privados).
  * La estructura en Firestore permite crear o editar plantillas personalizadas en fases futuras.
@@ -79,12 +101,14 @@ export const DEFAULT_SURVEY_TEMPLATE = {
           id: 'ex',
           shortLabel: 'Expectativas',
           label: '¿Se han cubierto las EXPECTATIVAS respecto a los contenidos programados?',
+          weight: 2,
           required: true
         },
         {
           id: 'prof',
           shortLabel: 'Profundidad',
           label: '¿Se han desarrollado los contenidos con la PROFUNDIDAD esperada?',
+          weight: 2,
           required: true
         }
       ]
@@ -101,30 +125,35 @@ export const DEFAULT_SURVEY_TEMPLATE = {
           id: 'dur',
           shortLabel: 'Duración tem.',
           label: 'DURACIÓN (horas de clase) de los temas',
+          weight: 2,
           required: true
         },
         {
           id: 'teo',
           shortLabel: 'Mat.teórico',
           label: 'Material TEÓRICO proporcionado (libro, apuntes, enlaces...)',
+          weight: 2,
           required: true
         },
         {
           id: 'prac',
           shortLabel: 'Mat.práctico',
           label: 'Material PRÁCTICO proporcionado (ejercicios, cuestiones, prácticas...)',
+          weight: 2,
           required: true
         },
         {
           id: 'eva',
           shortLabel: 'Met.evaluac.',
           label: 'Sistema de EVALUACIÓN (exámenes, prácticas, trabajos...)',
+          weight: 2,
           required: true
         },
         {
           id: 'aula',
           shortLabel: 'Mat.aula',
           label: 'Condiciones ambientales (aula, mobiliario, HW, SW, ...)',
+          weight: 2,
           required: true
         }
       ]
@@ -141,24 +170,28 @@ export const DEFAULT_SURVEY_TEMPLATE = {
           id: 'dom',
           shortLabel: 'Domina',
           label: 'Domina la materia',
+          weight: 3,
           required: true
         },
         {
           id: 'exp',
           shortLabel: 'Expone',
           label: 'Expone los contenidos con claridad',
+          weight: 3,
           required: true
         },
         {
           id: 'rdud',
           shortLabel: 'Res.dudas',
           label: 'Resuelve dudas',
+          weight: 3,
           required: true
         },
         {
           id: 'mot',
           shortLabel: 'Motiva',
           label: 'Motiva y despierta interés',
+          weight: 2,
           required: true
         }
       ]
@@ -175,12 +208,14 @@ export const DEFAULT_SURVEY_TEMPLATE = {
           id: 'est',
           shortLabel: 'Estudia',
           label: 'Dedico un tiempo adecuado al estudio y realización de ejercicios',
+          weight: 2,
           required: true
         },
         {
           id: 'asis',
           shortLabel: 'Asiste',
           label: 'Asisto regularmente a clase',
+          weight: 1,
           required: true
         }
       ]
@@ -217,6 +252,7 @@ export const getAllClosedQuestions = (template = DEFAULT_SURVEY_TEMPLATE) => {
     (sec.questions || []).forEach((q) => {
       list.push({
         ...q,
+        weight: getQuestionWeight(q),
         sectionId: sec.id,
         sectionTitle: sec.title,
         sectionShortTitle: sec.shortTitle,

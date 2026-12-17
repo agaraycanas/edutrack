@@ -26,10 +26,13 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_SURVEY_TEMPLATE,
-  getAllClosedQuestions
+  ensureDefaultTemplateInDb,
+  getAllClosedQuestions,
+  getQuestionWeight
 } from '../../config/surveysConfig';
 import {
   computeResponsesMetrics,
+  DEFAULT_METRIC_ADJUSTMENTS,
   formatScore,
   formatDelta,
   formatPercent,
@@ -38,6 +41,7 @@ import {
 import SurveyManageModal from '../../components/surveys/SurveyManageModal';
 import GroupSurveyShareModal from '../../components/surveys/GroupSurveyShareModal';
 import ItemDistributionModal from '../../components/surveys/ItemDistributionModal';
+import SurveyAdjustmentsBar from '../../components/surveys/SurveyAdjustmentsBar';
 import { PrivacyCryptoFooter } from '../../components/surveys/PrivacyCryptoModal';
 import { getRosterSummary } from '../../services/rosterService';
 
@@ -100,6 +104,8 @@ export default function ProfessorSurveys() {
     grupoId: '',
     grupoNombre: ''
   });
+  const [adjustments, setAdjustments] = useState(DEFAULT_METRIC_ADJUSTMENTS);
+  const [template, setTemplate] = useState(DEFAULT_SURVEY_TEMPLATE);
   const [distModal, setDistModal] = useState({
     isOpen: false,
     question: null,
@@ -109,8 +115,18 @@ export default function ProfessorSurveys() {
     profesorNombre: ''
   });
 
-  const template = DEFAULT_SURVEY_TEMPLATE;
   const closedQuestions = useMemo(() => getAllClosedQuestions(template), [template]);
+
+  // Cargar plantilla activa con sus pesos personalizados
+  useEffect(() => {
+    let active = true;
+    ensureDefaultTemplateInDb(db).then((tpl) => {
+      if (active && tpl) setTemplate(tpl);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // 1. Cargar cursos académicos
   useEffect(() => {
@@ -273,7 +289,10 @@ export default function ProfessorSurveys() {
         const inst = impInsts.find((i) => i.campanaId === camp.id);
         const campResps = inst ? responses.filter((r) => r.instanciaId === inst.id) : [];
         const totalAlu = inst?.totalAlumnosSnapshot > 0 ? inst.totalAlumnosSnapshot : rosterN;
-        const m = computeResponsesMetrics(campResps, template, totalAlu);
+        const m = computeResponsesMetrics(campResps, template, totalAlu, {
+          adjustParticipation: adjustments.adjustParticipation,
+          weightItems: adjustments.weightItems
+        });
 
         // Tendencia respecto a campaña anterior con datos
         let prevM = null;
@@ -314,11 +333,17 @@ export default function ProfessorSurveys() {
       const finalItemScores = {};
       const finalItemDistributions = {};
       closedQuestions.forEach((q) => {
-        const vals = withData
-          .map((m) => m.itemScores[q.id])
-          .filter((v) => v !== null && v !== undefined);
-        finalItemScores[q.id] =
-          vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+        let num = 0;
+        let den = 0;
+        withData.forEach((m, eIdx) => {
+          const v = m.itemScores[q.id];
+          if (v !== null && v !== undefined && !Number.isNaN(v)) {
+            const w = adjustments.weightCampaigns ? eIdx + 1 : 1;
+            num += v * w;
+            den += w;
+          }
+        });
+        finalItemScores[q.id] = den > 0 ? num / den : null;
 
         const dist = {};
         for (let s = scaleMin; s <= scaleMax; s++) {
@@ -330,21 +355,34 @@ export default function ProfessorSurveys() {
         finalItemDistributions[q.id] = dist;
       });
 
-      const validAll = closedQuestions
-        .map((q) => finalItemScores[q.id])
-        .filter((v) => v !== null);
-      const finalNota =
-        validAll.length > 0 ? validAll.reduce((a, b) => a + b, 0) / validAll.length : null;
+      let allNum = 0;
+      let allDen = 0;
+      closedQuestions.forEach((q) => {
+        const v = finalItemScores[q.id];
+        if (v !== null && v !== undefined) {
+          const w = adjustments.weightItems ? getQuestionWeight(q) : 1;
+          allNum += v * w;
+          allDen += w;
+        }
+      });
+      const finalNota = allDen > 0 ? allNum / allDen : null;
 
       const profIds = new Set(
         closedQuestions.filter((q) => q.isProfessorScore).map((q) => q.id)
       );
-      const validPr = closedQuestions
+      let prNum = 0;
+      let prDen = 0;
+      closedQuestions
         .filter((q) => profIds.has(q.id))
-        .map((q) => finalItemScores[q.id])
-        .filter((v) => v !== null);
-      const finalNotaPr =
-        validPr.length > 0 ? validPr.reduce((a, b) => a + b, 0) / validPr.length : null;
+        .forEach((q) => {
+          const v = finalItemScores[q.id];
+          if (v !== null && v !== undefined) {
+            const w = adjustments.weightItems ? getQuestionWeight(q) : 1;
+            prNum += v * w;
+            prDen += w;
+          }
+        });
+      const finalNotaPr = prDen > 0 ? prNum / prDen : null;
 
       const partSource =
         withData.length > 0
@@ -410,7 +448,7 @@ export default function ProfessorSurveys() {
     });
 
     return result;
-  }, [assignments, campaigns, instances, responses, template, closedQuestions, rosterCountsByImp]);
+  }, [assignments, campaigns, instances, responses, template, closedQuestions, rosterCountsByImp, adjustments]);
 
   const selectedAssignment = useMemo(
     () => assignments.find((a) => a.id === selectedImpId) || null,
@@ -639,6 +677,14 @@ export default function ProfessorSurveys() {
                 </span>
               </button>
             ))}
+
+            <div style={{ marginLeft: 'auto' }}>
+              <SurveyAdjustmentsBar
+                adjustments={adjustments}
+                onChange={setAdjustments}
+                campaignsCount={campaigns.length}
+              />
+            </div>
           </div>
 
           {/* Botones de Enlace QR por grupo (Opción B: un solo enlace por grupo) */}

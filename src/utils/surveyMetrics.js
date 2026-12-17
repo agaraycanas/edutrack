@@ -1,9 +1,45 @@
 import {
   DEFAULT_SURVEY_TEMPLATE,
   getAllClosedQuestions,
-  getProfessorQuestionIds
+  getProfessorQuestionIds,
+  getQuestionWeight
 } from '../config/surveysConfig';
 import { normalizePersonName } from './nameUtils';
+
+export const DEFAULT_METRIC_ADJUSTMENTS = {
+  adjustParticipation: false,
+  weightItems: false,
+  weightCampaigns: false
+};
+
+/**
+ * Media Bayesiana (shrinkage) hacia priorMean (5,0) según participación:
+ * con muestras pequeñas tira de la nota hacia 5,0; con alta participación converge a la nota real.
+ */
+export const applyParticipationShrinkage = (
+  score,
+  participants,
+  totalAlumnos,
+  priorMean = 5.0
+) => {
+  if (score === null || score === undefined || Number.isNaN(score)) return null;
+  const n = Number(participants) || 0;
+  if (n <= 0) return null;
+  const m = totalAlumnos > 0 ? Math.max(3, 0.25 * totalAlumnos) : 5;
+  return (n * score + m * priorMean) / (n + m);
+};
+
+const weightedAverage = (pairs = []) => {
+  let num = 0;
+  let den = 0;
+  pairs.forEach(({ value, weight }) => {
+    if (value !== null && value !== undefined && !Number.isNaN(value) && weight > 0) {
+      num += value * weight;
+      den += weight;
+    }
+  });
+  return den > 0 ? num / den : null;
+};
 
 /**
  * Genera un hash SHA-256 hexadecimal del correo para registrar la participación
@@ -131,8 +167,10 @@ export const getProfessorSiglas = (nombreCompleto = '', profObj = null) => {
 export const computeResponsesMetrics = (
   responses = [],
   template = DEFAULT_SURVEY_TEMPLATE,
-  totalAlumnos = 0
+  totalAlumnos = 0,
+  options = {}
 ) => {
+  const { adjustParticipation = false, weightItems = false } = options;
   const closedQuestions = getAllClosedQuestions(template);
   const profIds = new Set(getProfessorQuestionIds(template));
   const scaleMin = template.scaleMin ?? 1;
@@ -162,26 +200,29 @@ export const computeResponsesMetrics = (
       }
     });
     itemCounts[q.id] = valid;
-    itemScores[q.id] = valid > 0 ? scaleToTen(sum / valid, scaleMin, scaleMax) : null;
+    const rawScore = valid > 0 ? scaleToTen(sum / valid, scaleMin, scaleMax) : null;
+    itemScores[q.id] =
+      adjustParticipation && rawScore !== null
+        ? applyParticipationShrinkage(rawScore, valid, totalAlumnos, 5.0)
+        : rawScore;
     itemDistributions[q.id] = dist;
   });
 
-  const validAllScores = closedQuestions
-    .map((q) => itemScores[q.id])
-    .filter((v) => v !== null);
-  const nota =
-    validAllScores.length > 0
-      ? validAllScores.reduce((a, b) => a + b, 0) / validAllScores.length
-      : null;
+  const nota = weightedAverage(
+    closedQuestions.map((q) => ({
+      value: itemScores[q.id],
+      weight: weightItems ? getQuestionWeight(q) : 1
+    }))
+  );
 
-  const validProfScores = closedQuestions
-    .filter((q) => profIds.has(q.id))
-    .map((q) => itemScores[q.id])
-    .filter((v) => v !== null);
-  const notaPr =
-    validProfScores.length > 0
-      ? validProfScores.reduce((a, b) => a + b, 0) / validProfScores.length
-      : null;
+  const notaPr = weightedAverage(
+    closedQuestions
+      .filter((q) => profIds.has(q.id))
+      .map((q) => ({
+        value: itemScores[q.id],
+        weight: weightItems ? getQuestionWeight(q) : 1
+      }))
+  );
 
   const participacion = totalAlumnos > 0 ? Math.min(1, count / totalAlumnos) : null;
 
@@ -209,8 +250,14 @@ export const buildDepartmentAnalytics = ({
   instances = [],
   responses = [],
   template = DEFAULT_SURVEY_TEMPLATE,
-  enrolledCountByImparticion = {}
+  enrolledCountByImparticion = {},
+  options = {}
 }) => {
+  const {
+    adjustParticipation = false,
+    weightItems = false,
+    weightCampaigns = false
+  } = options;
   const closedQuestions = getAllClosedQuestions(template);
   const profIds = new Set(getProfessorQuestionIds(template));
 
@@ -398,7 +445,10 @@ export const buildDepartmentAnalytics = ({
           ? inst.totalAlumnosSnapshot
           : enrolledCountByImparticion[inst.imparticionId] ?? inst.totalAlumnosSnapshot ?? 0;
       metricsByImp[inst.imparticionId] = {
-        ...computeResponsesMetrics(resps, template, totalAlu),
+        ...computeResponsesMetrics(resps, template, totalAlu, {
+          adjustParticipation,
+          weightItems
+        }),
         instanciaId: inst.id,
         estado: inst.estado
       };
@@ -444,10 +494,12 @@ export const buildDepartmentAnalytics = ({
     const itemScores = {};
     const finalItemDistributions = {};
     closedQuestions.forEach((q) => {
-      const vals = evalsWithData
-        .map((m) => m.itemScores?.[q.id])
-        .filter((v) => v !== null && v !== undefined);
-      itemScores[q.id] = vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+      itemScores[q.id] = weightedAverage(
+        evalsWithData.map((m, eIdx) => ({
+          value: m.itemScores?.[q.id],
+          weight: weightCampaigns ? eIdx + 1 : 1
+        }))
+      );
 
       const dist = {};
       for (let s = scaleMin; s <= scaleMax; s++) {
@@ -459,16 +511,21 @@ export const buildDepartmentAnalytics = ({
       finalItemDistributions[q.id] = dist;
     });
 
-    const validAll = closedQuestions
-      .map((q) => itemScores[q.id])
-      .filter((v) => v !== null);
-    const nota = validAll.length > 0 ? validAll.reduce((a, b) => a + b, 0) / validAll.length : null;
+    const nota = weightedAverage(
+      closedQuestions.map((q) => ({
+        value: itemScores[q.id],
+        weight: weightItems ? getQuestionWeight(q) : 1
+      }))
+    );
 
-    const validPr = closedQuestions
-      .filter((q) => profIds.has(q.id))
-      .map((q) => itemScores[q.id])
-      .filter((v) => v !== null);
-    const notaPr = validPr.length > 0 ? validPr.reduce((a, b) => a + b, 0) / validPr.length : null;
+    const notaPr = weightedAverage(
+      closedQuestions
+        .filter((q) => profIds.has(q.id))
+        .map((q) => ({
+          value: itemScores[q.id],
+          weight: weightItems ? getQuestionWeight(q) : 1
+        }))
+    );
 
     const avgPartVals = evalsWithData
       .map((m) => m.participacion)

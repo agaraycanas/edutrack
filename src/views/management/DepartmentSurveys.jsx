@@ -7,6 +7,7 @@ import {
   getDocs,
   getDoc,
   doc,
+  setDoc,
   addDoc,
   writeBatch,
   serverTimestamp
@@ -37,6 +38,7 @@ import Modal from '../../components/common/Modal';
 import SurveyManageModal from '../../components/surveys/SurveyManageModal';
 import GroupSurveyShareModal from '../../components/surveys/GroupSurveyShareModal';
 import ItemDistributionModal from '../../components/surveys/ItemDistributionModal';
+import SurveyAdjustmentsBar from '../../components/surveys/SurveyAdjustmentsBar';
 import { PrivacyCryptoFooter } from '../../components/surveys/PrivacyCryptoModal';
 import {
   openCampaignInstancesFromRoster,
@@ -48,11 +50,14 @@ import {
 import {
   DEFAULT_SURVEY_TEMPLATE,
   DEFAULT_TEMPLATE_ID,
+  DEFAULT_ITEM_WEIGHTS,
   ensureDefaultTemplateInDb,
-  getAllClosedQuestions
+  getAllClosedQuestions,
+  getQuestionWeight
 } from '../../config/surveysConfig';
 import {
   buildDepartmentAnalytics,
+  DEFAULT_METRIC_ADJUSTMENTS,
   formatScore,
   formatDelta,
   formatPercent,
@@ -181,6 +186,8 @@ export default function DepartmentSurveys() {
   const [copiedAllLinksCampId, setCopiedAllLinksCampId] = useState(null);
   const [teacherSort, setTeacherSort] = useState({ key: 'profesor', dir: 'asc' });
   const [expandedModuleInsts, setExpandedModuleInsts] = useState({});
+  const [adjustments, setAdjustments] = useState(DEFAULT_METRIC_ADJUSTMENTS);
+  const [savingWeights, setSavingWeights] = useState(false);
   const [distModal, setDistModal] = useState({
     isOpen: false,
     question: null,
@@ -378,10 +385,56 @@ export default function DepartmentSurveys() {
         instances,
         responses,
         template: activeTemplate,
-        enrolledCountByImparticion: {}
+        enrolledCountByImparticion: {},
+        options: adjustments
       }),
-    [campaigns, instances, responses, activeTemplate]
+    [campaigns, instances, responses, activeTemplate, adjustments]
   );
+
+  const persistTemplateSections = async (updatedSections, successMsg = null) => {
+    if (!activeTemplate?.id) return;
+    setTemplates((prev) =>
+      prev.map((t) => (t.id === activeTemplate.id ? { ...t, sections: updatedSections } : t))
+    );
+    setSavingWeights(true);
+    try {
+      await setDoc(
+        doc(db, 'encuesta_plantillas', activeTemplate.id),
+        {
+          ...activeTemplate,
+          sections: updatedSections,
+          updatedAt: serverTimestamp()
+        },
+        { merge: true }
+      );
+      if (successMsg) showToast(successMsg);
+    } catch (err) {
+      showToast(err.message || 'No se pudieron guardar los pesos de la plantilla.', 'error');
+    } finally {
+      setSavingWeights(false);
+    }
+  };
+
+  const handleUpdateItemWeight = (questionId, newWeight) => {
+    const updatedSections = (activeTemplate.sections || []).map((sec) => ({
+      ...sec,
+      questions: (sec.questions || []).map((q) =>
+        q.id === questionId ? { ...q, weight: newWeight } : q
+      )
+    }));
+    persistTemplateSections(updatedSections);
+  };
+
+  const handleResetDefaultWeights = () => {
+    const updatedSections = (activeTemplate.sections || []).map((sec) => ({
+      ...sec,
+      questions: (sec.questions || []).map((q) => ({
+        ...q,
+        weight: DEFAULT_ITEM_WEIGHTS[q.id] ?? 2
+      }))
+    }));
+    persistTemplateSections(updatedSections, 'Pesos de la plantilla restaurados por defecto.');
+  };
 
   const handleToggleTeacherSort = (key) => {
     setTeacherSort((prev) => {
@@ -1323,13 +1376,21 @@ export default function DepartmentSurveys() {
           <button
             type="button"
             onClick={() => setActiveTab('plantillas')}
-            title="Consultar la plantilla de encuesta activa"
+            title="Consultar y ajustar los pesos de la plantilla"
             style={{ ...styles.tabBtn, ...(activeTab === 'plantillas' ? styles.tabBtnActive : {}) }}
           >
             <Layers size={15} />
             <span>Plantilla</span>
           </button>
         </div>
+
+        {activeTab !== 'plantillas' && (
+          <SurveyAdjustmentsBar
+            adjustments={adjustments}
+            onChange={setAdjustments}
+            campaignsCount={campaigns.length}
+          />
+        )}
       </div>
 
       {/* ================= TAB 1: CUADRO MATRIZ DE RESULTADOS ================= */}
@@ -2864,12 +2925,28 @@ export default function DepartmentSurveys() {
                 {activeTemplate.descripcion}
               </p>
             </div>
-            <span className="badge" style={{ color: '#93c5fd', borderColor: 'rgba(59, 130, 246, 0.3)' }}>
-              Escala {activeTemplate.scaleMin}–{activeTemplate.scaleMax} → Ponderada 0–10
-            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <span className="badge" style={{ color: '#93c5fd', borderColor: 'rgba(59, 130, 246, 0.3)' }}>
+                Escala {activeTemplate.scaleMin}–{activeTemplate.scaleMax} → Ponderada 0–10
+              </span>
+              <span className="badge" style={{ color: '#c7d2fe', borderColor: 'rgba(99, 102, 241, 0.3)' }}>
+                Pesos: 1 Baja · 2 Normal · 3 Alta
+              </span>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={savingWeights}
+                onClick={handleResetDefaultWeights}
+                style={{ padding: '0.28rem 0.65rem', fontSize: '0.75rem', gap: '5px' }}
+                title="Restaurar los pesos iniciales de la plantilla (Domina/Expone/Res.dudas=3, Asiste=1, resto=2)"
+              >
+                <RefreshCw size={12} />
+                Restaurar pesos
+              </button>
+            </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '1rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))', gap: '1rem' }}>
             {(activeTemplate.sections || []).map((sec) => (
               <div
                 key={sec.id}
@@ -2887,12 +2964,71 @@ export default function DepartmentSurveys() {
                   {sec.scaleHint}
                   {sec.isProfessorScore ? ' · Calcula Nota PR' : ''}
                 </div>
-                <ul style={{ margin: 0, paddingLeft: '1.1rem', display: 'flex', flexDirection: 'column', gap: '0.4rem', fontSize: '0.84rem', color: '#e2e8f0' }}>
-                  {sec.questions.map((q) => (
-                    <li key={q.id}>
-                      <strong>{q.shortLabel}:</strong> {q.label}
-                    </li>
-                  ))}
+                <ul style={{ margin: 0, paddingLeft: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: '0.5rem', fontSize: '0.83rem', color: '#e2e8f0' }}>
+                  {sec.questions.map((q) => {
+                    const currentW = getQuestionWeight(q);
+                    return (
+                      <li
+                        key={q.id}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '0.6rem',
+                          paddingBottom: '0.4rem',
+                          borderBottom: '1px solid rgba(255,255,255,0.05)'
+                        }}
+                      >
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <strong>{q.shortLabel}:</strong> {q.label}
+                        </div>
+                        <div
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            borderRadius: '7px',
+                            padding: '2px',
+                            background: 'rgba(15, 23, 42, 0.7)',
+                            border: '1px solid rgba(255,255,255,0.1)',
+                            flexShrink: 0,
+                            gap: '2px'
+                          }}
+                          title="Importancia del ítem al activar 'Pond.' (1 = poca, 2 = normal, 3 = mucha)"
+                        >
+                          {[
+                            { val: 1, label: '1', hint: 'Poca importancia (×1)', activeBg: 'rgba(245, 158, 11, 0.25)', activeColor: '#fde68a' },
+                            { val: 2, label: '2', hint: 'Importancia normal (×2)', activeBg: 'rgba(59, 130, 246, 0.28)', activeColor: '#bfdbfe' },
+                            { val: 3, label: '3', hint: 'Mucha importancia (×3)', activeBg: 'rgba(16, 185, 129, 0.3)', activeColor: '#6ee7b7' }
+                          ].map((opt) => {
+                            const isActive = currentW === opt.val;
+                            return (
+                              <button
+                                key={opt.val}
+                                type="button"
+                                disabled={savingWeights}
+                                onClick={() => handleUpdateItemWeight(q.id, opt.val)}
+                                title={opt.hint}
+                                style={{
+                                  width: '24px',
+                                  height: '22px',
+                                  borderRadius: '5px',
+                                  border: 'none',
+                                  cursor: savingWeights ? 'wait' : 'pointer',
+                                  fontSize: '0.74rem',
+                                  fontWeight: isActive ? '800' : '600',
+                                  background: isActive ? opt.activeBg : 'transparent',
+                                  color: isActive ? opt.activeColor : 'rgba(148, 163, 184, 0.7)',
+                                  fontFamily: 'inherit'
+                                }}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             ))}
@@ -3506,6 +3642,11 @@ const styles = {
     marginBottom: '0.35rem'
   },
   tabsWrapper: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '0.65rem',
     marginBottom: '1.15rem',
     overflowX: 'auto',
     paddingBottom: '2px'
