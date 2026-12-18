@@ -158,3 +158,13 @@ Para permitir cargar el alumnado una sola vez por curso (Jefe de Departamento po
    - Actualizar el aviso de transparencia (`PrivacyCryptoModal.jsx`, Art. 13 RGPD) diferenciando claramente la conservación anual seudonimizada en Cloud EducaMadrid frente a la purga inmediata de los hashes de participación al cerrar cada encuesta.
    - Comprobar conectividad saliente desde Cloud Functions (`europe-southwest1`, Madrid) hacia `cloud.educa.madrid.org` antes de desplegar en producción.
    - Mantener la capa de almacenamiento desacoplada para eliminar también el tránsito en RAM por Google Cloud cuando se migre al servidor propio del IES.
+
+---
+
+## 9. Protección de Datos de Desempeño Docente y Visibilidad Granular (Sesión 18/12/2026)
+
+El cumplimiento RGPD / LOPDGDD / ENS / DPD Comunidad de Madrid aplica igualmente a los **datos de valoración de desempeño docente** (evaluación laboral de riesgo elevado, Art. 35.3 RGPD) y especialmente al histórico 2015–2026 con ex-docentes.
+
+El diseño completo, los 4 niveles de visibilidad elegibles por el docente, el escudo informativo (Art. 13 RGPD), la custodia offline de secretos de Cloud EducaMadrid y la propuesta para acta de departamento se documentan en:
+- [`docs/ARQUITECTURA_PRIVACIDAD_DOCENTE.md`](./ARQUITECTURA_PRIVACIDAD_DOCENTE.md) — Análisis técnico-jurídico, arquitectura en 3 capas (Cloud EducaMadrid `AES-256-GCM` vs. agregados anónimos en Firestore), selector de visibilidad (`Solo yo` / `Jefatura de Dpto.` / `Jefatura de Estudios` / `Anonimizar al cerrar`), custodia de claves de Secret Manager y plan de implementación.
+- [`docs/PROPUESTA_REUNION_DEPARTAMENTO.md`](./PROPUESTA_REUNION_DEPARTAMENTO.md) — Documento listo para presentar y aprobar en acta en la próxima reunión de departamento.

@@ -2,7 +2,30 @@
 
 ---
 
-## Sesión Activa (16/12/2026) — Portal Unificado por Grupo (Opción B) y Apertura Automática al Publicar
+## Sesión Activa (18/12/2026) — Selector DPTO en Gráfica Histórica + Reflexión y Diseño de Privacidad Docente (Sin Deploy)
+
+### Qué se ha hecho hoy
+1. **Selector `DPTO` en la gráfica histórica ([SurveyHistoryPanel.jsx](file:///d:/Users/agaray/Desktop/edutrack/src/components/surveys/SurveyHistoryPanel.jsx), [DepartmentSurveys.jsx](file:///d:/Users/agaray/Desktop/edutrack/src/views/management/DepartmentSurveys.jsx)):**
+   - Añadido botón diferenciado **`DPTO`** a la izquierda de `DAM`, `DAW`, `SMR` e `IFC` (con separador visual) y tooltip `Departamento de <nombre_departamento>` para mostrar/ocultar la curva de evolución global del departamento. Commit `16286b6` subido a `main`.
+2. **Análisis normativo y arquitectura de privacidad para valoraciones docentes (CAM / RGPD / LOPDGDD):**
+   - Creado [docs/ARQUITECTURA_PRIVACIDAD_DOCENTE.md](file:///d:/Users/agaray/Desktop/edutrack/docs/ARQUITECTURA_PRIVACIDAD_DOCENTE.md) con el diseño en 3 capas (agregados anónimos en Firestore, desglose nominal cifrado `AES-256-GCM` en Cloud EducaMadrid, comentarios abiertos 100 % privados), el selector de 4 niveles (*Solo yo* por defecto / *Jefatura de Dpto.* / *Jefatura de Estudios* / *Anonimizar al cerrar*), anonimización de ex-docentes del histórico 2015–2026, modal informativo *Política de privacidad y RGPD* y protocolo de copia de seguridad offline de los secretos de Secret Manager.
+   - Creado [docs/PROPUESTA_REUNION_DEPARTAMENTO.md](file:///d:/Users/agaray/Desktop/edutrack/docs/PROPUESTA_REUNION_DEPARTAMENTO.md) listo para llevar y aprobar en acta en la próxima reunión de departamento.
+   - Actualizado [docs/PRIVACIDAD_Y_NORMATIVA.md](file:///d:/Users/agaray/Desktop/edutrack/docs/PRIVACIDAD_Y_NORMATIVA.md) (Sección 9).
+3. **Deploy pausado a propósito** hasta validar el diseño completo de privacidad docente.
+
+### Próximo paso inmediato al retomar
+1. **Custodia offline de los 4 secretos de Cloud EducaMadrid** (`firebase functions:secrets:access CENSO_AES_KEY`, `CENSO_HMAC_PEPPER`, `CLOUD_EDUCA_WEBDAV_TOKEN`, `CLOUD_EDUCA_WEBDAV_PASSWORD`) en gestor de contraseñas cifrado antes de almacenar el histórico docente cifrado.
+2. **Revisar y dar visto bueno** a [docs/ARQUITECTURA_PRIVACIDAD_DOCENTE.md](file:///d:/Users/agaray/Desktop/edutrack/docs/ARQUITECTURA_PRIVACIDAD_DOCENTE.md) y [docs/PROPUESTA_REUNION_DEPARTAMENTO.md](file:///d:/Users/agaray/Desktop/edutrack/docs/PROPUESTA_REUNION_DEPARTAMENTO.md).
+3. **Implementar (cuando se confirme) antes del próximo deploy:**
+   - Endurecer `firestore.rules` (`encuesta_comentarios_privados` solo propietario, acotar `isManager()` por `iesId`/`departamento`).
+   - Selector de visibilidad del profesor (`¿Con quién comparto esta información?`) + lógica servidor de visibilidad y anonimización al cierre.
+   - Migración del histórico nominal a Cloud EducaMadrid (`AES-256-GCM`) y anonimización de ex-docentes.
+   - Botón/modal **"Política de privacidad y RGPD"** junto a cada bloque de estadísticas.
+   - Recordar vaciar `TEMP_TEST_STUDENT_EMAILS` antes de cerrar pruebas con alumnado real.
+
+---
+
+## Sesión Anterior (16/12/2026) — Portal Unificado por Grupo (Opción B) y Apertura Automática al Publicar
 
 ### Qué se ha implementado, verificado y desplegado hoy
 1. **Enlace/QR único por grupo con las 3 salvaguardas de privacidad (Opción B, manteniendo también el QR individual por módulo):**
