@@ -32,13 +32,15 @@ import {
   ChevronUp,
   SlidersHorizontal,
   RefreshCw,
-  QrCode
+  QrCode,
+  TrendingUp
 } from 'lucide-react';
 import Modal from '../../components/common/Modal';
 import SurveyManageModal from '../../components/surveys/SurveyManageModal';
 import GroupSurveyShareModal from '../../components/surveys/GroupSurveyShareModal';
 import ItemDistributionModal from '../../components/surveys/ItemDistributionModal';
 import SurveyAdjustmentsBar from '../../components/surveys/SurveyAdjustmentsBar';
+import SurveyHistoryPanel from '../../components/surveys/SurveyHistoryPanel';
 import { PrivacyCryptoFooter } from '../../components/surveys/PrivacyCryptoModal';
 import {
   openCampaignInstancesFromRoster,
@@ -128,6 +130,7 @@ export default function DepartmentSurveys() {
   const [campaigns, setCampaigns] = useState([]);
   const [instances, setInstances] = useState([]);
   const [responses, setResponses] = useState([]);
+  const [historicalRecords, setHistoricalRecords] = useState([]);
   const [staffEmailsSet, setStaffEmailsSet] = useState(new Set());
   const [expandedCampIds, setExpandedCampIds] = useState(new Set());
   const [expandedTreeKeys, setExpandedTreeKeys] = useState(new Set());
@@ -329,11 +332,24 @@ export default function DepartmentSurveys() {
               where('cursoAcademicoId', '==', selectedYearId)
             );
 
-      const [assignSnap, campSnap, instSnap, respSnap] = await Promise.all([
+      const histQuery =
+        activeRole === 'jefe_departamento'
+          ? query(
+              collection(db, 'encuesta_historicos'),
+              where('iesId', '==', activeIesId),
+              where('departamento', '==', userDept)
+            )
+          : query(
+              collection(db, 'encuesta_historicos'),
+              where('iesId', '==', activeIesId)
+            );
+
+      const [assignSnap, campSnap, instSnap, respSnap, histSnap] = await Promise.all([
         getDocs(assignQuery),
         getDocs(campQuery),
         getDocs(instQuery),
-        getDocs(respQuery)
+        getDocs(respQuery),
+        getDocs(histQuery)
       ]);
 
       const assigns = assignSnap.docs
@@ -349,10 +365,11 @@ export default function DepartmentSurveys() {
       setCampaigns(camps);
       setInstances(instSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
       setResponses(respSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      setHistoricalRecords(histSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
 
-      // Si no hay convocatorias todavía, llevar directamente a la pestaña de convocatorias
+      // Si no hay convocatorias todavía, llevar directamente a la pestaña de convocatorias (salvo en histórico)
       if (camps.length === 0) {
-        setActiveTab('convocatorias');
+        setActiveTab((prev) => (prev === 'historico' ? 'historico' : 'convocatorias'));
       }
     } catch (err) {
       console.error('Error cargando datos de encuestas del departamento:', err);
@@ -1372,6 +1389,15 @@ export default function DepartmentSurveys() {
           >
             <ClipboardList size={15} />
             <span>Convocatorias ({campaigns.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('historico')}
+            title="Evolución histórica multi-curso por departamento, profesor y módulo"
+            style={{ ...styles.tabBtn, ...(activeTab === 'historico' ? styles.tabBtnActive : {}) }}
+          >
+            <TrendingUp size={15} />
+            <span>Histórico</span>
           </button>
           <button
             type="button"
@@ -3049,6 +3075,20 @@ export default function DepartmentSurveys() {
             La arquitectura de plantillas en Firestore (`encuesta_plantillas`) ya soporta múltiples encuestas distintas para añadir un editor visual de plantillas en la siguiente iteración.
           </p>
         </div>
+      )}
+
+      {/* ================= TAB 5: HISTÓRICO Y TENDENCIAS ================= */}
+      {activeTab === 'historico' && (
+        <SurveyHistoryPanel
+          historicalRecords={historicalRecords}
+          liveYearLabel={selectedYearObj?.nombre || ''}
+          liveAnalytics={analytics}
+          usersList={Object.values(professorsMap)}
+          template={activeTemplate}
+          weightItems={adjustments.weightItems}
+          onLinkedUpdated={loadDepartmentSurveyData}
+          showToast={showToast}
+        />
       )}
 
       {/* ================= MODAL: CREAR / EDITAR CONVOCATORIA Y MÓDULOS ================= */}

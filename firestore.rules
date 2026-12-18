@@ -301,6 +301,24 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
+    match /encuesta_historicos/{docId} {
+      // Lectura por responsables o por el propio profesor evaluado (enlazado por UID o correo oficial @educa.madrid.org).
+      // Escritura y vinculación solo por responsables (Jefe de Departamento / Estudios / Superadmin).
+      allow read: if isStaff() && (
+        isManager()
+        || resource.data.profesorUid == request.auth.uid
+        || resource.data.profesorEmail == authEmail()
+      );
+      allow create, update, delete: if isManager();
+    }
+
+    match /encuesta_historicos_modulos/{docId} {
+      // Datos históricos agregados por módulo/grupo estrictamente ANONIMIZADOS (sin nombre, correo ni UID de profesor).
+      // Lectura permitida al personal docente para comparar la evolución de sus módulos; escritura solo responsables.
+      allow read: if isStaff();
+      allow create, update, delete: if isManager();
+    }
+
     // Palabras de paso de alta docente por departamento (hasheadas): solo Cloud Functions
     match /ies_departamento_accesos/{docId} {
       allow read, write: if false;

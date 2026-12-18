@@ -38,10 +38,17 @@ import {
   formatPercent,
   getScoreHeatmapStyle
 } from '../../utils/surveyMetrics';
+import {
+  canonicalizeModuleSigla,
+  computeRecordScores,
+  getAcademicYearOrder,
+  getCanonicalCourseKey
+} from '../../utils/surveyHistoryUtils';
 import SurveyManageModal from '../../components/surveys/SurveyManageModal';
 import GroupSurveyShareModal from '../../components/surveys/GroupSurveyShareModal';
 import ItemDistributionModal from '../../components/surveys/ItemDistributionModal';
 import SurveyAdjustmentsBar from '../../components/surveys/SurveyAdjustmentsBar';
+import { HistoryLineChart } from '../../components/surveys/SurveyHistoryPanel';
 import { PrivacyCryptoFooter } from '../../components/surveys/PrivacyCryptoModal';
 import { getRosterSummary } from '../../services/rosterService';
 
@@ -86,6 +93,8 @@ export default function ProfessorSurveys() {
   const [instances, setInstances] = useState([]);
   const [responses, setResponses] = useState([]);
   const [privateComments, setPrivateComments] = useState([]);
+  const [historicalRecords, setHistoricalRecords] = useState([]);
+  const [moduleHistoryBenchmarks, setModuleHistoryBenchmarks] = useState([]);
   const [staffEmailsSet, setStaffEmailsSet] = useState(new Set());
   const [rosterCountsByImp, setRosterCountsByImp] = useState({});
 
@@ -158,7 +167,15 @@ export default function ProfessorSurveys() {
     const uid = auth.currentUser.uid;
     setLoading(true);
     try {
-      const [assignSnap, instSnap, respSnap, commSnap, staffSnap] = await Promise.all([
+      const userEmail = (auth.currentUser.email || '').trim().toLowerCase();
+      const histPromises = [
+        getDocs(query(collection(db, 'encuesta_historicos'), where('profesorUid', '==', uid))),
+        ...(userEmail
+          ? [getDocs(query(collection(db, 'encuesta_historicos'), where('profesorEmail', '==', userEmail)))]
+          : [])
+      ];
+
+      const [assignSnap, instSnap, respSnap, commSnap, staffSnap, modBenchSnap, ...histSnaps] = await Promise.all([
         getDocs(
           query(
             collection(db, 'ies_imparticiones'),
@@ -191,8 +208,20 @@ export default function ProfessorSurveys() {
             where('profesorId', '==', uid)
           )
         ),
-        getDocs(query(collection(db, 'usuarios'), where('iesIds', 'array-contains', activeIesId)))
+        getDocs(query(collection(db, 'usuarios'), where('iesIds', 'array-contains', activeIesId))),
+        getDocs(query(collection(db, 'encuesta_historicos_modulos'), where('iesId', '==', activeIesId))),
+        ...histPromises
       ]);
+
+      setModuleHistoryBenchmarks(modBenchSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
+
+      const histMap = new Map();
+      histSnaps.forEach((snap) => {
+        snap.docs.forEach((d) => {
+          histMap.set(d.id, { id: d.id, ...d.data() });
+        });
+      });
+      setHistoricalRecords(Array.from(histMap.values()));
 
       const staffSet = new Set();
       staffSnap.docs.forEach((d) => {
@@ -468,6 +497,142 @@ export default function ProfessorSurveys() {
       .filter((i) => i.imparticionId === selectedAssignment.id)
       .sort((a, b) => (Number(a.campanaOrden) || 0) - (Number(b.campanaOrden) || 0));
   }, [selectedAssignment, instances]);
+
+  const personalHistoryTimeline = useMemo(() => {
+    const byYear = new Map();
+    historicalRecords.forEach((rec) => {
+      const curso = String(rec.cursoAcademicoLabel || '').trim();
+      if (!curso) return;
+      const { nota, notaPr } = computeRecordScores(rec, template, adjustments.weightItems);
+      if (!byYear.has(curso)) {
+        byYear.set(curso, { curso, modules: [], isLive: false });
+      }
+      byYear.get(curso).modules.push({
+        grupoNombre: rec.grupoNombre || '',
+        asignaturaSigla: rec.asignaturaSigla || '',
+        nota,
+        notaPr,
+        participacion: rec.participacion ?? null
+      });
+    });
+
+    const curYearLabel = academicYears.find((y) => y.id === selectedYearId)?.nombre || '';
+    if (curYearLabel && !byYear.has(curYearLabel) && assignments.length > 0) {
+      const liveMods = assignments
+        .map((a) => {
+          const fin = moduleStatsByImp[a.id]?.FINAL;
+          if (!fin || !fin.participantes) return null;
+          return {
+            grupoNombre: a.grupoNombre || '',
+            asignaturaSigla: a.asignaturaSigla || '',
+            nota: fin.nota,
+            notaPr: fin.notaPr,
+            participacion: fin.participacion
+          };
+        })
+        .filter(Boolean);
+      if (liveMods.length > 0) {
+        byYear.set(curYearLabel, { curso: curYearLabel, modules: liveMods, isLive: true });
+      }
+    }
+
+    return Array.from(byYear.values())
+      .map((y) => {
+        const prs = y.modules.map((m) => m.notaPr).filter((v) => v !== null && v !== undefined);
+        const notas = y.modules.map((m) => m.nota).filter((v) => v !== null && v !== undefined);
+        return {
+          ...y,
+          mediaPr: prs.length > 0 ? prs.reduce((a, b) => a + b, 0) / prs.length : null,
+          mediaNota: notas.length > 0 ? notas.reduce((a, b) => a + b, 0) / notas.length : null
+        };
+      })
+      .sort((a, b) => getAcademicYearOrder(a.curso) - getAcademicYearOrder(b.curso));
+  }, [historicalRecords, template, adjustments.weightItems, academicYears, selectedYearId, assignments, moduleStatsByImp]);
+
+  const ownHistoricalIds = useMemo(
+    () => new Set(historicalRecords.map((r) => r.id)),
+    [historicalRecords]
+  );
+
+  const selectedModuleHistory = useMemo(() => {
+    if (!selectedAssignment) return { cursoKey: '', sigla: '', years: [] };
+    const targetCursoKey = getCanonicalCourseKey(selectedAssignment.grupoNombre);
+    const targetSigla = canonicalizeModuleSigla(
+      selectedAssignment.asignaturaSigla,
+      selectedAssignment.grupoNombre
+    );
+    if (!targetCursoKey || !targetSigla) return { cursoKey: targetCursoKey, sigla: targetSigla, years: [] };
+
+    const byYear = new Map();
+    moduleHistoryBenchmarks.forEach((rec) => {
+      const recCursoKey = rec.cursoKey || getCanonicalCourseKey(rec.grupoNombre);
+      const recSigla =
+        rec.asignaturaSiglaCanonica || canonicalizeModuleSigla(rec.asignaturaSigla, rec.grupoNombre);
+      if (recCursoKey !== targetCursoKey || recSigla !== targetSigla) return;
+
+      const curso = String(rec.cursoAcademicoLabel || '').trim();
+      if (!curso) return;
+      const { nota, notaPr } = computeRecordScores(rec, template, adjustments.weightItems);
+      if (!byYear.has(curso)) {
+        byYear.set(curso, { curso, entries: [], isLive: false });
+      }
+      byYear.get(curso).entries.push({
+        grupoNombre: rec.grupoNombre || targetCursoKey,
+        nota,
+        notaPr,
+        isOwn: ownHistoricalIds.has(rec.id),
+        isLive: false
+      });
+    });
+
+    const curYearLabel = academicYears.find((y) => y.id === selectedYearId)?.nombre || '';
+    const liveFin = moduleStatsByImp[selectedAssignment.id]?.FINAL;
+    if (curYearLabel && !byYear.has(curYearLabel) && liveFin && liveFin.participantes > 0) {
+      byYear.set(curYearLabel, {
+        curso: curYearLabel,
+        isLive: true,
+        entries: [
+          {
+            grupoNombre: selectedAssignment.grupoNombre || targetCursoKey,
+            nota: liveFin.nota,
+            notaPr: liveFin.notaPr,
+            isOwn: true,
+            isLive: true
+          }
+        ]
+      });
+    }
+
+    const years = Array.from(byYear.values())
+      .map((y) => {
+        const notas = y.entries.map((e) => e.nota).filter((v) => v !== null && v !== undefined);
+        const ownPrs = y.entries
+          .filter((e) => e.isOwn)
+          .map((e) => e.notaPr)
+          .filter((v) => v !== null && v !== undefined);
+        return {
+          ...y,
+          entries: [...y.entries].sort((a, b) =>
+            a.grupoNombre.localeCompare(b.grupoNombre, 'es', { numeric: true })
+          ),
+          mediaNota: notas.length > 0 ? notas.reduce((a, b) => a + b, 0) / notas.length : null,
+          ownNotaPr: ownPrs.length > 0 ? ownPrs.reduce((a, b) => a + b, 0) / ownPrs.length : null,
+          hasOwn: y.entries.some((e) => e.isOwn)
+        };
+      })
+      .sort((a, b) => getAcademicYearOrder(a.curso) - getAcademicYearOrder(b.curso));
+
+    return { cursoKey: targetCursoKey, sigla: targetSigla, years };
+  }, [
+    selectedAssignment,
+    moduleHistoryBenchmarks,
+    ownHistoricalIds,
+    template,
+    adjustments.weightItems,
+    academicYears,
+    selectedYearId,
+    moduleStatsByImp
+  ]);
 
   // Grupos en los que imparte el profesor para mostrar botones de "Enlace QR" por grupo (Opción B)
   const groupQrByCampaign = useMemo(() => {
@@ -1146,6 +1311,92 @@ export default function ProfessorSurveys() {
                 )}
               </div>
 
+              {/* Evolución histórica anonimizada del módulo seleccionado */}
+              {selectedAssignment && selectedModuleHistory.years.length > 0 && (
+                <div
+                  className="glass-panel"
+                  style={{
+                    padding: '1.4rem 1.5rem',
+                    borderRadius: '18px',
+                    borderLeft: '4px solid #60a5fa'
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.8rem' }}>
+                    <div>
+                      <h2 style={{ fontSize: '1.15rem', fontWeight: '800' }}>
+                        Evolución Histórica de {selectedModuleHistory.cursoKey} · {selectedModuleHistory.sigla}
+                      </h2>
+                      <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                        Puntuaciones globales del módulo por curso (tus años se marcan; los impartidos por otros docentes permanecen anonimizados).
+                      </p>
+                    </div>
+                    <span className="badge" style={{ color: '#93c5fd', borderColor: 'rgba(59, 130, 246, 0.35)' }}>
+                      {selectedModuleHistory.years.length} cursos
+                    </span>
+                  </div>
+
+                  <HistoryLineChart
+                    years={selectedModuleHistory.years.map((y) => y.curso)}
+                    height={180}
+                    minY={2}
+                    maxY={10}
+                    series={[
+                      {
+                        id: 'mod_bench',
+                        label: `${selectedModuleHistory.cursoKey} ${selectedModuleHistory.sigla}`,
+                        color: '#60a5fa',
+                        strokeWidth: 2.6,
+                        pointRadius: 4.2,
+                        showValues: true,
+                        points: selectedModuleHistory.years.map((y) => ({
+                          value: y.mediaNota,
+                          isLive: y.isLive
+                        }))
+                      }
+                    ]}
+                  />
+
+                  <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap', marginTop: '0.8rem' }}>
+                    {selectedModuleHistory.years.map((yr) => {
+                      const heat = getScoreHeatmapStyle(yr.mediaNota);
+                      return (
+                        <div
+                          key={yr.curso}
+                          style={{
+                            padding: '0.55rem 0.75rem',
+                            borderRadius: '10px',
+                            background: 'rgba(255,255,255,0.03)',
+                            border: `1px solid ${yr.hasOwn ? 'rgba(52, 211, 153, 0.4)' : 'rgba(255,255,255,0.07)'}`,
+                            fontSize: '0.75rem',
+                            minWidth: '150px'
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.3rem' }}>
+                            <strong style={{ color: yr.isLive ? '#fbbf24' : '#e2e8f0' }}>
+                              {yr.curso}{yr.isLive ? ' *' : ''}
+                            </strong>
+                            <span style={{ padding: '1px 6px', borderRadius: '5px', fontWeight: '800', background: heat.background, color: heat.color }}>
+                              {formatScore(yr.mediaNota, 1)}
+                            </span>
+                          </div>
+                          {yr.entries.map((e, idx) => (
+                            <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', color: 'var(--text-secondary)' }}>
+                              <span>
+                                {e.grupoNombre}:{' '}
+                                <strong style={{ color: e.isOwn ? '#6ee7b7' : '#94a3b8' }}>
+                                  {e.isOwn ? 'Impartido por ti' : 'Otro docente'}
+                                </strong>
+                              </span>
+                              <strong style={{ color: '#e2e8f0' }}>{formatScore(e.nota, 1)}</strong>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Comentarios Abiertos Anónimos (Privados solo para el profesor) */}
               <div
                 className="glass-panel"
@@ -1220,6 +1471,90 @@ export default function ProfessorSurveys() {
             </div>
           )}
         </>
+      )}
+
+      {/* Tu evolución histórica (si existen registros en encuesta_historicos para este docente) */}
+      {historicalRecords.length > 0 && personalHistoryTimeline.length > 0 && (
+        <div
+          className="glass-panel"
+          style={{
+            padding: '1.4rem 1.5rem',
+            borderRadius: '18px',
+            marginTop: '1.35rem',
+            borderLeft: '4px solid #34d399'
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.9rem' }}>
+            <div>
+              <h2 style={{ fontSize: '1.2rem', fontWeight: '800' }}>
+                Tu Evolución Histórica (Nota PR)
+              </h2>
+              <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                Histórico de cursos anteriores combinado con el curso actual.
+              </p>
+            </div>
+            <span className="badge" style={{ color: '#6ee7b7', borderColor: 'rgba(16, 185, 129, 0.35)' }}>
+              {personalHistoryTimeline.length} cursos
+            </span>
+          </div>
+
+          <div style={{ marginBottom: '0.9rem' }}>
+            <HistoryLineChart
+              years={personalHistoryTimeline.map((y) => y.curso)}
+              height={175}
+              minY={2}
+              maxY={10}
+              series={[
+                {
+                  id: 'own_pr',
+                  label: 'Tu Nota PR',
+                  color: '#34d399',
+                  strokeWidth: 2.8,
+                  pointRadius: 4.5,
+                  showValues: true,
+                  points: personalHistoryTimeline.map((y) => ({
+                    value: y.mediaPr,
+                    isLive: y.isLive
+                  }))
+                }
+              ]}
+            />
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.65rem' }}>
+            {personalHistoryTimeline.map((yr) => {
+              const heat = getScoreHeatmapStyle(yr.mediaPr);
+              return (
+                <div
+                  key={yr.curso}
+                  style={{
+                    padding: '0.75rem 0.9rem',
+                    borderRadius: '12px',
+                    background: 'rgba(255,255,255,0.03)',
+                    border: `1px solid ${yr.isLive ? 'rgba(251, 191, 36, 0.4)' : 'rgba(255,255,255,0.07)'}`
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem' }}>
+                    <strong style={{ fontSize: '0.86rem', color: yr.isLive ? '#fbbf24' : '#e2e8f0' }}>
+                      {yr.curso}{yr.isLive ? ' *' : ''}
+                    </strong>
+                    <span style={{ padding: '2px 7px', borderRadius: '6px', fontSize: '0.8rem', fontWeight: '800', background: heat.background, color: heat.color }}>
+                      {formatScore(yr.mediaPr, 2)}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
+                    {yr.modules.map((m, idx) => (
+                      <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', gap: '6px' }}>
+                        <span>{m.grupoNombre} · {m.asignaturaSigla}</span>
+                        <strong style={{ color: '#cbd5e1' }}>{formatScore(m.notaPr, 1)}</strong>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       )}
 
       <PrivacyCryptoFooter />

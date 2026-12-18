@@ -17,6 +17,7 @@ Este archivo se carga automáticamente al abrir el repositorio **EduTrack** en A
    - Si hay dudas o sugerencias fuera de alcance, pregunta antes.
 4. **Idioma**: Responde en español.
 5. **Prohibido usar diálogos nativos del navegador (`alert`, `confirm`, `prompt`)**: Nunca utilizar `window.alert`, `window.confirm` ni `window.prompt` en ninguna vista o componente del proyecto. Usar siempre modales a medida (`Modal`) y notificaciones (`toast` / banners en la interfaz).
+6. **Google Drive estrictamente en solo lectura**: Cuando se utilice el plugin de Google Drive (`gdrive`), usar **exclusivamente** comandos `gdrive readonly ...` y únicamente sobre carpetas o archivos autorizados explícitamente por el usuario en la sesión. Nunca ejecutar comandos `gdrive mutate ...` (subir, editar, mover, renombrar, compartir o borrar) salvo autorización expresa para esa acción concreta.
 
 ## Requisitos Permanentes de Seguridad, Privacidad y Arquitectura
 
