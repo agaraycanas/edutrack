@@ -28,6 +28,7 @@
      - Botón **"Custodiar en Cloud EducaMadrid"** en la cabecera de Histórico para migrar y (opcionalmente) purgar `encuesta_historicos` en Firestore tras verificar lectura/descifrado.
 
 ### Próximo paso inmediato al retomar
+0. **Lectura rápida para retomar en casa:** [docs/RESUMEN_REVISION_PRIVACIDAD.md](file:///d:/Users/agaray/Desktop/edutrack/docs/RESUMEN_REVISION_PRIVACIDAD.md).
 1. **Revisar los cambios en local** (`npm run dev`) y, cuando el usuario dé luz verde, **desplegar todo**:
    `npx -y firebase-tools@latest deploy --only firestore:rules,functions,hosting --project edutrack-803e0`
 2. **Tras el deploy:** entrar en **Encuestas → Histórico** y pulsar **"Custodiar en Cloud EducaMadrid"** para mover el histórico nominal cifrado a Cloud EducaMadrid (con verificación íntegra) y dejar 0 datos nominales históricos en Firestore.
