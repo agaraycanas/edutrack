@@ -57,7 +57,9 @@ export function HistoryLineChart({
           border: '1px solid rgba(255,255,255,0.06)'
         }}
       >
-        Sin suficientes puntos numéricos para trazar la curva.
+        {years.length > 0 && series.length === 0
+          ? 'Selecciona al menos una serie para mostrar en la gráfica.'
+          : 'Sin suficientes puntos numéricos para trazar la curva.'}
       </div>
     );
   }
@@ -199,11 +201,29 @@ export default function SurveyHistoryPanel({
   usersList = [],
   template,
   adjustParticipation = false,
+  departmentName = '',
   onLinkedUpdated,
   showToast
 }) {
   const [subTab, setSubTab] = useState('departamento'); // 'departamento' | 'profesores' | 'modulos'
+  const [showDptoSeries, setShowDptoSeries] = useState(true);
   const [visibleCycles, setVisibleCycles] = useState({ DAM: true, DAW: true, SMR: true, IFC: false });
+
+  const resolvedDeptName = useMemo(() => {
+    if (departmentName?.trim()) return departmentName.trim();
+    const uniqueDepts = Array.from(
+      new Set(
+        (historicalRecords || [])
+          .map((r) => (r.departamento || '').trim())
+          .filter(Boolean)
+      )
+    );
+    return uniqueDepts.length === 1 ? uniqueDepts[0] : '';
+  }, [departmentName, historicalRecords]);
+
+  const dptoTooltip = resolvedDeptName
+    ? `Departamento de ${resolvedDeptName}`
+    : 'Media del Departamento';
 
   // Filtros Profesores
   const [teacherSearch, setTeacherSearch] = useState('');
@@ -479,13 +499,60 @@ export default function SurveyHistoryPanel({
                   Comparativa curso a curso desde 2015–2016 hasta la actualidad (punto amarillo = curso en vivo).
                 </p>
               </div>
-              <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  title={dptoTooltip}
+                  aria-pressed={showDptoSeries}
+                  onClick={() => setShowDptoSeries((v) => !v)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.35rem',
+                    padding: '0.24rem 0.65rem',
+                    borderRadius: '7px',
+                    fontSize: '0.74rem',
+                    fontWeight: '800',
+                    letterSpacing: '0.03em',
+                    cursor: 'pointer',
+                    fontFamily: 'inherit',
+                    border: showDptoSeries
+                      ? '1.5px solid rgba(248, 250, 252, 0.85)'
+                      : '1.5px dashed rgba(248, 250, 252, 0.22)',
+                    background: showDptoSeries ? 'rgba(248, 250, 252, 0.14)' : 'rgba(255,255,255,0.02)',
+                    color: showDptoSeries ? '#f8fafc' : 'var(--text-secondary)',
+                    boxShadow: showDptoSeries ? '0 0 10px rgba(248, 250, 252, 0.12)' : 'none',
+                    transition: 'all 0.15s ease'
+                  }}
+                >
+                  <span
+                    style={{
+                      width: '7px',
+                      height: '7px',
+                      borderRadius: '50%',
+                      background: showDptoSeries ? '#f8fafc' : 'rgba(148, 163, 184, 0.45)',
+                      display: 'inline-block',
+                      flexShrink: 0
+                    }}
+                  />
+                  DPTO
+                </button>
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: '1px',
+                    height: '18px',
+                    background: 'rgba(255, 255, 255, 0.14)',
+                    margin: '0 0.35rem'
+                  }}
+                />
                 {Object.entries(CYCLE_COLORS).map(([ciclo, color]) => {
                   const active = !!visibleCycles[ciclo];
                   return (
                     <button
                       key={ciclo}
                       type="button"
+                      aria-pressed={active}
                       onClick={() => setVisibleCycles((p) => ({ ...p, [ciclo]: !p[ciclo] }))}
                       style={{
                         padding: '0.22rem 0.58rem',
@@ -509,15 +576,19 @@ export default function SurveyHistoryPanel({
             <HistoryLineChart
               years={hist.years}
               series={[
-                {
-                  id: 'dpto',
-                  label: 'Media Dpto.',
-                  color: '#f8fafc',
-                  strokeWidth: 3.2,
-                  pointRadius: 5,
-                  showValues: true,
-                  points: hist.departmentTimeline.map((d) => ({ value: d.mediaGlobal, isLive: d.isLive }))
-                },
+                ...(showDptoSeries
+                  ? [
+                      {
+                        id: 'dpto',
+                        label: resolvedDeptName ? `Departamento de ${resolvedDeptName}` : 'Media Dpto.',
+                        color: '#f8fafc',
+                        strokeWidth: 3.2,
+                        pointRadius: 5,
+                        showValues: true,
+                        points: hist.departmentTimeline.map((d) => ({ value: d.mediaGlobal, isLive: d.isLive }))
+                      }
+                    ]
+                  : []),
                 ...Object.entries(CYCLE_COLORS)
                   .filter(([c]) => visibleCycles[c])
                   .map(([ciclo, color]) => ({

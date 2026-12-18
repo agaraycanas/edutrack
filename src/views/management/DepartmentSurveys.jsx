@@ -3105,6 +3105,7 @@ export default function DepartmentSurveys() {
           usersList={Object.values(professorsMap)}
           template={activeTemplate}
           adjustParticipation={adjustments.adjustParticipation}
+          departmentName={userDept}
           onLinkedUpdated={loadDepartmentSurveyData}
           showToast={showToast}
         />
