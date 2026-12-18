@@ -8,11 +8,14 @@ import {
   Clock,
   AlertCircle,
   Search,
-  ChevronRight
+  ChevronRight,
+  Cloud,
+  Lock
 } from 'lucide-react';
 import { db } from '../../config/firebase';
 import { doc, writeBatch, serverTimestamp } from 'firebase/firestore';
 import Modal from '../common/Modal';
+import { TeacherPrivacyButton } from './TeacherPrivacyModal';
 import { formatScore, formatDelta, formatPercent, getScoreHeatmapStyle } from '../../utils/surveyMetrics';
 import { buildHistoricalAnalytics } from '../../utils/surveyHistoryUtils';
 import { normalizePersonName } from '../../utils/nameUtils';
@@ -196,6 +199,11 @@ export function HistoryLineChart({
 
 export default function SurveyHistoryPanel({
   historicalRecords = [],
+  sharedTeacherRecords = null,
+  teacherVisibilityByUid = null,
+  privacySummary = null,
+  historyStorageSource = null,
+  onMigrateToCloudEduca = null,
   liveYearLabel = '',
   liveAnalytics = null,
   usersList = [],
@@ -208,6 +216,11 @@ export default function SurveyHistoryPanel({
   const [subTab, setSubTab] = useState('departamento'); // 'departamento' | 'profesores' | 'modulos'
   const [showDptoSeries, setShowDptoSeries] = useState(true);
   const [visibleCycles, setVisibleCycles] = useState({ DAM: true, DAW: true, SMR: true, IFC: false });
+  const [migrateModal, setMigrateModal] = useState({
+    isOpen: false,
+    purgeFirestore: false,
+    running: false
+  });
 
   const resolvedDeptName = useMemo(() => {
     if (departmentName?.trim()) return departmentName.trim();
@@ -267,6 +280,8 @@ export default function SurveyHistoryPanel({
     () =>
       buildHistoricalAnalytics({
         historicalRecords,
+        sharedTeacherRecords,
+        teacherVisibilityByUid,
         liveYearLabel,
         liveAnalytics,
         usersByUid,
@@ -274,8 +289,37 @@ export default function SurveyHistoryPanel({
         template,
         adjustParticipation
       }),
-    [historicalRecords, liveYearLabel, liveAnalytics, usersByUid, usersByEmail, template, adjustParticipation]
+    [
+      historicalRecords,
+      sharedTeacherRecords,
+      teacherVisibilityByUid,
+      liveYearLabel,
+      liveAnalytics,
+      usersByUid,
+      usersByEmail,
+      template,
+      adjustParticipation
+    ]
   );
+
+  const handleConfirmMigrate = async () => {
+    if (!onMigrateToCloudEduca) return;
+    setMigrateModal((p) => ({ ...p, running: true }));
+    try {
+      const res = await onMigrateToCloudEduca({
+        purgeFirestoreAfterBackup: migrateModal.purgeFirestore
+      });
+      setMigrateModal({ isOpen: false, purgeFirestore: false, running: false });
+      showToast?.(
+        res?.firestoreDocsPurged > 0
+          ? `Histórico custodiado en Cloud EducaMadrid (${res.totalInCloudEduca} reg.) y purgado de Firestore (${res.firestoreDocsPurged}).`
+          : `Histórico copiado y cifrado en Cloud EducaMadrid (${res?.totalInCloudEduca || 0} registros).`
+      );
+    } catch (err) {
+      showToast?.(err?.message || 'No se pudo migrar el histórico a Cloud EducaMadrid.', 'error');
+      setMigrateModal((p) => ({ ...p, running: false }));
+    }
+  };
 
   // --- Lógica Profesores ---
   const filteredTeachers = useMemo(() => {
@@ -478,11 +522,41 @@ export default function SurveyHistoryPanel({
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
           <span className="badge">{hist.years.length} cursos ({shortYearLabel(hist.years[0])} → {shortYearLabel(hist.years[hist.years.length - 1])})</span>
           <span className="badge">{hist.totalRecords} registros</span>
+          {historyStorageSource === 'cloud_educamadrid' && (
+            <span className="badge" style={{ color: '#38bdf8', borderColor: 'rgba(56, 189, 248, 0.35)' }} title="El histórico nominal se custodia cifrado con AES-256-GCM en Cloud EducaMadrid">
+              <Cloud size={11} /> Cloud EducaMadrid
+            </span>
+          )}
+          {historyStorageSource === 'firestore_legacy' && onMigrateToCloudEduca && (
+            <button
+              type="button"
+              onClick={() => setMigrateModal({ isOpen: true, purgeFirestore: false, running: false })}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '0.24rem 0.62rem',
+                borderRadius: '8px',
+                border: '1px solid rgba(56, 189, 248, 0.4)',
+                background: 'rgba(56, 189, 248, 0.14)',
+                color: '#7dd3fc',
+                fontSize: '0.73rem',
+                fontWeight: '700',
+                cursor: 'pointer',
+                fontFamily: 'inherit'
+              }}
+              title="Cifrar y mover el histórico nominal a Cloud EducaMadrid (AES-256-GCM)"
+            >
+              <Cloud size={13} />
+              Custodiar en Cloud EducaMadrid
+            </button>
+          )}
           {adjustParticipation && (
             <span className="badge" style={{ color: '#6ee7b7', borderColor: 'rgba(16, 185, 129, 0.35)' }}>
               Ajuste Part. aplicado
             </span>
           )}
+          <TeacherPrivacyButton compact storageSource={historyStorageSource} />
         </div>
       </div>
 
@@ -713,6 +787,49 @@ export default function SurveyHistoryPanel({
 
       {/* ================= SUB-TAB 2: POR PROFESOR ================= */}
       {subTab === 'profesores' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+          <div
+            style={{
+              padding: '0.75rem 1rem',
+              borderRadius: '12px',
+              background: 'rgba(16, 185, 129, 0.08)',
+              border: '1px solid rgba(16, 185, 129, 0.28)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '0.6rem',
+              fontSize: '0.8rem',
+              color: '#cbd5e1'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+              <Lock size={16} color="#34d399" style={{ flexShrink: 0 }} />
+              <span>
+                <strong>Privacidad por defecto (RGPD):</strong> aquí solo aparecen los docentes en activo que han autorizado compartir sus medias con tu rol
+                {privacySummary ? (
+                  <>
+                    {' '}({hist.teacherTimeline.length} visibles · {privacySummary.hiddenActiveTeachersCount || 0} en modo «Solo yo» · {privacySummary.anonymizedExTeachersCount || 0} ex-docentes anonimizados en agregados).
+                  </>
+                ) : (
+                  '. Sus valoraciones siguen computando en Departamento, Ciclos y Módulos.'
+                )}
+              </span>
+            </div>
+            <TeacherPrivacyButton compact storageSource={historyStorageSource} />
+          </div>
+
+          {hist.teacherTimeline.length === 0 ? (
+            <div className="glass-panel" style={{ padding: '2.2rem 1.5rem', textAlign: 'center', borderRadius: '16px' }}>
+              <Lock size={34} color="#34d399" style={{ opacity: 0.7, marginBottom: '0.5rem' }} />
+              <h3 style={{ marginBottom: '0.35rem', fontSize: '1.05rem' }}>
+                Ningún docente ha compartido su histórico nominal con este rol todavía
+              </h3>
+              <p style={{ maxWidth: '560px', margin: '0 auto', fontSize: '0.84rem', color: 'var(--text-secondary)', lineHeight: '1.5' }}>
+                Por privacidad desde el diseño (Art. 25 RGPD), el valor por defecto de cada profesor es <strong>«Solo yo»</strong>. Cada docente puede consultar el 100 % de su propio histórico desde <em>Mis Encuestas</em> y habilitar la compartición con Jefatura cuando lo desee. Las evoluciones de <strong>Departamento, Ciclos y Módulos</strong> permanecen completas.
+              </p>
+            </div>
+          ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(320px, 1.05fr) minmax(340px, 1.25fr)', gap: '1rem', alignItems: 'start' }}>
           {/* Lista de profesores */}
           <div className="glass-panel" style={{ padding: '1rem', borderRadius: '16px' }}>
@@ -732,9 +849,8 @@ export default function SurveyHistoryPanel({
                 onChange={(e) => setTeacherFilter(e.target.value)}
                 style={{ height: '34px', fontSize: '0.78rem', width: 'auto' }}
               >
-                <option value="all">Todos ({hist.teacherTimeline.length})</option>
+                <option value="all">Compartidos ({hist.teacherTimeline.length})</option>
                 <option value="active">Activos en EduTrack</option>
-                <option value="unlinked">Antiguos / Preregistrados</option>
               </select>
             </div>
 
@@ -952,6 +1068,8 @@ export default function SurveyHistoryPanel({
             )}
           </div>
         </div>
+          )}
+        </div>
       )}
 
       {/* ================= SUB-TAB 3: POR MÓDULO ================= */}
@@ -1079,7 +1197,7 @@ export default function SurveyHistoryPanel({
                                 color: heat.color,
                                 fontWeight: yInfo ? '700' : '400'
                               }}
-                              title={yInfo ? yInfo.entries.map((e) => `${e.grupoNombre} (${e.profesorNombre}): ${formatScore(e.nota, 1)}`).join('\n') : undefined}
+                              title={yInfo ? yInfo.entries.map((e) => `${e.grupoNombre}: ${formatScore(e.nota, 1)}`).join('\n') : undefined}
                             >
                               {formatScore(yInfo?.nota, 1)}
                             </td>
@@ -1187,7 +1305,7 @@ export default function SurveyHistoryPanel({
                           </div>
                           {yInfo.entries.map((e, idx) => (
                             <div key={idx} style={{ color: 'var(--text-secondary)' }}>
-                              {e.grupoNombre}: {e.profesorNombre} ({formatScore(e.nota, 1)})
+                              {e.grupoNombre}: <strong>{formatScore(e.nota, 1)}</strong>
                             </div>
                           ))}
                         </div>
@@ -1288,6 +1406,66 @@ export default function SurveyHistoryPanel({
               style={{ width: '100%' }}
             />
           </div>
+        </div>
+      </Modal>
+
+      {/* Modal de migración del histórico nominal a Cloud EducaMadrid (cifrado AES-256-GCM) */}
+      <Modal
+        isOpen={migrateModal.isOpen}
+        onClose={() => !migrateModal.running && setMigrateModal({ isOpen: false, purgeFirestore: false, running: false })}
+        title="Custodiar histórico nominal en Cloud EducaMadrid (AES-256-GCM)"
+        maxWidth="560px"
+        footer={
+          <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'flex-end', width: '100%' }}>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={migrateModal.running}
+              onClick={() => setMigrateModal({ isOpen: false, purgeFirestore: false, running: false })}
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={migrateModal.running}
+              onClick={handleConfirmMigrate}
+            >
+              {migrateModal.running ? 'Cifrando y verificando...' : 'Migrar a Cloud EducaMadrid'}
+            </button>
+          </div>
+        }
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem', fontSize: '0.85rem', color: '#e2e8f0', lineHeight: '1.5' }}>
+          <p style={{ margin: 0 }}>
+            Esta acción copia todos los registros históricos del departamento en un archivo cifrado <code>AES-256-GCM</code> dentro de tu carpeta de <strong>Cloud EducaMadrid</strong>, verifica su lectura y descifrado íntegro, y sincroniza los agregados anónimos por módulo.
+          </p>
+          <p style={{ margin: 0, fontSize: '0.8rem', color: '#94a3b8' }}>
+            Asegúrate de tener guardada tu copia offline de <code>CENSO_AES_KEY</code> (ver <code>docs/GUIA_RECUPERACION.md</code>) antes de purgar Firestore.
+          </p>
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: '0.55rem',
+              padding: '0.7rem 0.85rem',
+              borderRadius: '9px',
+              background: 'rgba(56, 189, 248, 0.08)',
+              border: '1px solid rgba(56, 189, 248, 0.25)',
+              cursor: 'pointer',
+              fontSize: '0.8rem'
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={migrateModal.purgeFirestore}
+              onChange={(e) => setMigrateModal((p) => ({ ...p, purgeFirestore: e.target.checked }))}
+              style={{ marginTop: '3px', width: 'auto' }}
+            />
+            <span>
+              Tras verificar la copia cifrada en Cloud EducaMadrid, <strong>vaciar los documentos nominales de <code>encuesta_historicos</code> en Firestore</strong> (recomendado para dejar 0 datos nominales históricos en Firebase).
+            </span>
+          </label>
         </div>
       </Modal>
     </div>

@@ -81,6 +81,27 @@ Para resolver la duda sobre las opciones de compartición (incluida la opción *
 
 ---
 
+## 3.1. Comparativa Práctica: Qué cambia exactamente (Antes vs. Después) y Ajuste en la Matriz
+
+Tras refinar el equilibrio entre utilidad departamental y seguridad jurídica, este es el impacto real por rol y vista:
+
+### A. El propio Profesor (Autoevaluación e Historial)
+- **No pierde NADA.** Incluso dejando la opción por defecto (**`Solo yo`**), consulta el **100 % de sus propios resultados**: todas sus encuestas del curso actual, desglose de los 13 ítems, `NOTA`, `Nota PR`, participación, **comentarios abiertos privados** y **todo su historial detallado 2015–2026** módulo a módulo.
+- La única excepción es si el propio profesor ejecuta voluntariamente el Nivel 0 (**`Anonimizar al cerrar`**), ya que implica borrar expresamente su ficha nominal al cierre.
+
+### B. Jefatura de Departamento (Matriz, Resumen e Histórico)
+| Vista | Antes (Actual) | Después (Con ajuste de Matriz sin `PROF`) |
+| :--- | :--- | :--- |
+| **Matriz del curso actual (`TAB 1`)** | Muestra todos los módulos/ítems + fila `PROF` (iniciales) y tooltip con nombre del profesor. | **Se mantiene COMPLETA al 100 %** (todos los grupos, módulos, `NOTA`, `Nota PR`, `Resp.`, `Part.` y los 13 ítems), **pero se elimina la fila `PROF` (iniciales) y cualquier tooltip/drilldown con nombre del profesor** (salvo si el profesor activó compartir con Jefatura). En una captura solo figuran notas de asignaturas/módulos, nunca identidades docentes. |
+| **Histórico → Departamento y Ciclos** | Evolución 2015–2026 completa (`DPTO`, `DAM`, `DAW`, `SMR`, `IFC`) y cuadro comparativo por curso/ciclo. | **Sin cambios (100 % completa).** |
+| **Histórico → Por Módulo** | Evolución 2015–2026 de cada módulo (`DAW2 · DWES`, etc.) + tooltip/tarjetas con `profesorNombre`. | **Evolución del módulo 100 % completa**, eliminando el `profesorNombre` de tooltips (`SurveyHistoryPanel.jsx:1011`) y tarjetas inferiores (`:1119`) para dejarla 100 % despersonalizada por asignatura. |
+| **Resumen e Histórico → Por Profesor (Nominal)** | Muestra a todos los docentes activos y ex-docentes (2015–2026) con nombre, correo y nota. | Muestra **únicamente** a los docentes en activo que hayan marcado **"Jefatura de Departamento"** (o *"Jefatura de Estudios"*). Los que estén en **"Solo yo"** no aparecen en la tabla nominal y los **ex-docentes** quedan anonimizados. |
+| **Comentarios abiertos** | UI decía "solo profesor", pero `firestore.rules` permitía leer a `isManager()`. | **100 % bloqueados en reglas y servidor** salvo para el propio profesor evaluado. |
+
+> **Nota sobre la Matriz sin iniciales:** Quitar la fila `PROF`, las siglas y los tooltips nominales convierte la Matriz en un **Cuadro de Calidad por Módulo** (equivalente a las tablas de resultados por asignatura de la Memoria Anual). Si en el futuro el departamento acordara en acta otro nivel de visibilidad, como los datos nominales siguen cifrados en Cloud EducaMadrid, no se pierde información.
+
+---
+
 ## 4. Qué hacer con el Histórico 2015–2026 (y ex-profesores)
 
 El histórico heredado de hojas de cálculo (2015–2026) es el punto más delicado si permanece nominal en Firebase. Plan recomendado:

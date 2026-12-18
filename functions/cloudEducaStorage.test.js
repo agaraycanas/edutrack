@@ -7,6 +7,8 @@ import {
   decryptJsonEnvelope,
   buildGroupRosterPath,
   buildImparticionRosterPath,
+  sanitizeDepartmentSlug,
+  buildTeacherHistoryPath,
   createCloudEducaStorage
 } from './cloudEducaStorage.js';
 import {
@@ -156,4 +158,15 @@ test('createCloudEducaStorage gestiona MKCOL, PUT, GET, DELETE y reintentos ante
   assert.equal(del.deleted, true);
   const r2 = await storage.readEncryptedJson(gPath);
   assert.equal(r2.exists, false);
+});
+
+test('sanitizeDepartmentSlug y buildTeacherHistoryPath construyen rutas seguras', () => {
+  assert.equal(sanitizeDepartmentSlug('Informática'), 'informatica');
+  assert.equal(sanitizeDepartmentSlug('Administración y Gestión'), 'administracion_y_gestion');
+  assert.equal(sanitizeDepartmentSlug(''), 'general');
+  assert.equal(
+    buildTeacherHistoryPath('ies_rey_fernando', 'Informática'),
+    'historico_docentes/ies_rey_fernando/informatica.enc.json'
+  );
+  assert.throws(() => buildTeacherHistoryPath('../otro', 'Informática'));
 });

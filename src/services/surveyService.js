@@ -52,6 +52,52 @@ export const deleteCampaignSecure = ({ campanaId }) =>
 export const getOrCreateGroupSurveyLink = ({ campanaId, grupoId }) =>
   callFn('getOrCreateGroupSurveyLink', { campanaId, grupoId });
 
+// --- Privacidad docente, visibilidad granular e histórico soberano ---
+
+export const getMySurveyPrivacySettings = () =>
+  callFn('getMySurveyPrivacySettings');
+
+export const updateMySurveyPrivacySettings = ({
+  visibilityLevel,
+  acknowledgeNotice = false,
+  anonymizeClosedNow = false,
+  cursoAcademicoId = ''
+}) =>
+  callFn('updateMySurveyPrivacySettings', {
+    visibilityLevel,
+    acknowledgeNotice,
+    anonymizeClosedNow,
+    cursoAcademicoId
+  });
+
+export const getDepartmentTeacherVisibilityMap = ({
+  iesId,
+  departamento = '',
+  viewerRole = 'jefe_departamento'
+}) =>
+  callFn('getDepartmentTeacherVisibilityMap', { iesId, departamento, viewerRole });
+
+export const getMyHistoricalSurveys = ({ iesId = '', departamento = '' } = {}) =>
+  callFn('getMyHistoricalSurveys', { iesId, departamento });
+
+export const getDepartmentHistoricalSurveys = ({
+  iesId,
+  departamento = '',
+  viewerRole = 'jefe_departamento'
+}) =>
+  callFn('getDepartmentHistoricalSurveys', { iesId, departamento, viewerRole });
+
+export const migrateHistoricalSurveysToCloudEduca = ({
+  iesId,
+  departamento = '',
+  purgeFirestoreAfterBackup = false
+}) =>
+  callFn('migrateHistoricalSurveysToCloudEduca', {
+    iesId,
+    departamento,
+    purgeFirestoreAfterBackup
+  });
+
 // --- Operaciones públicas anónimas del alumnado (sin Firebase Auth) ---
 
 export const getPublicSurveyInfo = ({ instanciaId, publicCode }) =>

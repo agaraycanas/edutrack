@@ -50,7 +50,17 @@ import ItemDistributionModal from '../../components/surveys/ItemDistributionModa
 import SurveyAdjustmentsBar from '../../components/surveys/SurveyAdjustmentsBar';
 import { HistoryLineChart } from '../../components/surveys/SurveyHistoryPanel';
 import { PrivacyCryptoFooter } from '../../components/surveys/PrivacyCryptoModal';
+import {
+  PRIVACY_NOTICE_VERSION,
+  TeacherPrivacyFirstVisitBanner
+} from '../../components/surveys/TeacherPrivacyModal';
+import TeacherVisibilityCard from '../../components/surveys/TeacherVisibilityCard';
 import { getRosterSummary } from '../../services/rosterService';
+import {
+  getMySurveyPrivacySettings,
+  updateMySurveyPrivacySettings,
+  getMyHistoricalSurveys
+} from '../../services/surveyService';
 
 const formatCountValue = (val) => {
   if (val === null || val === undefined || Number.isNaN(val)) return '0';
@@ -276,6 +286,17 @@ export default function ProfessorSurveys() {
   const [moduleHistoryBenchmarks, setModuleHistoryBenchmarks] = useState([]);
   const [staffEmailsSet, setStaffEmailsSet] = useState(new Set());
   const [rosterCountsByImp, setRosterCountsByImp] = useState({});
+  const [visibilityLevel, setVisibilityLevel] = useState('private');
+  const [privacySaving, setPrivacySaving] = useState(false);
+  const [showPrivacyBanner, setShowPrivacyBanner] = useState(false);
+  const [ackSaving, setAckSaving] = useState(false);
+  const [historyStorageSource, setHistoryStorageSource] = useState(null);
+  const [privacyToast, setPrivacyToast] = useState(null);
+
+  const triggerPrivacyToast = useCallback((message, type = 'success') => {
+    setPrivacyToast({ message, type });
+    setTimeout(() => setPrivacyToast(null), 4000);
+  }, []);
 
   const [selectedView, setSelectedView] = useState('FINAL'); // 'FINAL' | campanaId
   const [selectedImpId, setSelectedImpId] = useState('');
@@ -340,6 +361,46 @@ export default function ProfessorSurveys() {
     fetchYears();
   }, [activeIesId]);
 
+  // Cargar preferencias de privacidad docente y estado del banner de primera visita
+  useEffect(() => {
+    let active = true;
+    const localKey = `edutrack_teacher_privacy_ack_${PRIVACY_NOTICE_VERSION}`;
+    const localAck = localStorage.getItem(localKey) === '1';
+
+    getMySurveyPrivacySettings()
+      .then((res) => {
+        if (!active || !res) return;
+        setVisibilityLevel(res.visibilityLevel || 'private');
+        const acknowledged = !!res.hasAcknowledgedNotice || localAck;
+        setShowPrivacyBanner(!acknowledged);
+        if (res.hasAcknowledgedNotice) {
+          localStorage.setItem(localKey, '1');
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setShowPrivacyBanner(!localAck);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleAcknowledgePrivacyBanner = async () => {
+    const localKey = `edutrack_teacher_privacy_ack_${PRIVACY_NOTICE_VERSION}`;
+    setAckSaving(true);
+    try {
+      await updateMySurveyPrivacySettings({ acknowledgeNotice: true });
+    } catch {
+      // Respaldo local si la Cloud Function aún no se ha desplegado
+    } finally {
+      localStorage.setItem(localKey, '1');
+      setShowPrivacyBanner(false);
+      setAckSaving(false);
+    }
+  };
+
   // 2. Cargar imparticiones, instancias, respuestas numéricas y comentarios privados del profesor
   const loadProfessorData = useCallback(async () => {
     if (!activeIesId || !selectedYearId || !auth.currentUser) return;
@@ -347,14 +408,8 @@ export default function ProfessorSurveys() {
     setLoading(true);
     try {
       const userEmail = (auth.currentUser.email || '').trim().toLowerCase();
-      const histPromises = [
-        getDocs(query(collection(db, 'encuesta_historicos'), where('profesorUid', '==', uid))),
-        ...(userEmail
-          ? [getDocs(query(collection(db, 'encuesta_historicos'), where('profesorEmail', '==', userEmail)))]
-          : [])
-      ];
 
-      const [assignSnap, instSnap, respSnap, commSnap, staffSnap, modBenchSnap, ...histSnaps] = await Promise.all([
+      const [assignSnap, instSnap, respSnap, commSnap, staffSnap, modBenchSnap] = await Promise.all([
         getDocs(
           query(
             collection(db, 'ies_imparticiones'),
@@ -388,19 +443,33 @@ export default function ProfessorSurveys() {
           )
         ),
         getDocs(query(collection(db, 'usuarios'), where('iesIds', 'array-contains', activeIesId))),
-        getDocs(query(collection(db, 'encuesta_historicos_modulos'), where('iesId', '==', activeIesId))),
-        ...histPromises
+        getDocs(query(collection(db, 'encuesta_historicos_modulos'), where('iesId', '==', activeIesId)))
       ]);
 
       setModuleHistoryBenchmarks(modBenchSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
 
-      const histMap = new Map();
-      histSnaps.forEach((snap) => {
-        snap.docs.forEach((d) => {
-          histMap.set(d.id, { id: d.id, ...d.data() });
+      // Cargar histórico personal desde Cloud EducaMadrid cifrado (con fallback a Firestore legacy)
+      try {
+        const myHistRes = await getMyHistoricalSurveys({ iesId: activeIesId });
+        setHistoricalRecords(Array.isArray(myHistRes?.records) ? myHistRes.records : []);
+        setHistoryStorageSource(myHistRes?.storageSource || null);
+      } catch {
+        const histPromises = [
+          getDocs(query(collection(db, 'encuesta_historicos'), where('profesorUid', '==', uid))),
+          ...(userEmail
+            ? [getDocs(query(collection(db, 'encuesta_historicos'), where('profesorEmail', '==', userEmail)))]
+            : [])
+        ];
+        const histSnaps = await Promise.all(histPromises);
+        const histMap = new Map();
+        histSnaps.forEach((snap) => {
+          snap.docs.forEach((d) => {
+            histMap.set(d.id, { id: d.id, ...d.data() });
+          });
         });
-      });
-      setHistoricalRecords(Array.from(histMap.values()));
+        setHistoricalRecords(Array.from(histMap.values()));
+        setHistoryStorageSource('firestore_legacy');
+      }
 
       const staffSet = new Set();
       staffSnap.docs.forEach((d) => {
@@ -482,6 +551,32 @@ export default function ProfessorSurveys() {
     }, 0);
     return () => clearTimeout(timer);
   }, [loadProfessorData]);
+
+  const handleChangeVisibility = async ({ visibilityLevel: nextLevel, anonymizeClosedNow = false }) => {
+    setPrivacySaving(true);
+    try {
+      const res = await updateMySurveyPrivacySettings({
+        visibilityLevel: nextLevel,
+        anonymizeClosedNow,
+        cursoAcademicoId: selectedYearId || ''
+      });
+      setVisibilityLevel(res?.visibilityLevel || nextLevel);
+      if (nextLevel === 'anon_close' && anonymizeClosedNow) {
+        triggerPrivacyToast(
+          res?.anonymizedInstances > 0
+            ? `Privacidad actualizada. Se anonimizaron ${res.anonymizedInstances} encuestas cerradas.`
+            : 'Privacidad actualizada: las próximas encuestas se anonimizarán al cerrarse.'
+        );
+        await loadProfessorData();
+      } else {
+        triggerPrivacyToast('Preferencia de visibilidad actualizada correctamente.');
+      }
+    } catch (err) {
+      triggerPrivacyToast(err?.message || 'No se pudo actualizar la preferencia de privacidad.', 'error');
+    } finally {
+      setPrivacySaving(false);
+    }
+  };
 
   // Calcular métricas por impartición y campaña + FINAL + tendencias
   const moduleStatsByImp = useMemo(
@@ -790,6 +885,14 @@ export default function ProfessorSurveys() {
 
   return (
     <div className="animate-fade-in" style={{ maxWidth: '1280px', margin: '0 auto', paddingBottom: '2.5rem' }}>
+      {privacyToast && (
+        <div className="toast-container">
+          <div className={`toast toast-${privacyToast.type}`}>
+            <span>{privacyToast.message}</span>
+          </div>
+        </div>
+      )}
+
       {/* Header compacto y alineado */}
       <header style={styles.header}>
         <div>
@@ -847,6 +950,21 @@ export default function ProfessorSurveys() {
           </a>
         </div>
       </header>
+
+      <TeacherPrivacyFirstVisitBanner
+        visible={showPrivacyBanner}
+        onAcknowledge={handleAcknowledgePrivacyBanner}
+        acknowledging={ackSaving}
+        roleContext="profesor"
+        storageSource={historyStorageSource}
+      />
+
+      <TeacherVisibilityCard
+        visibilityLevel={visibilityLevel}
+        saving={privacySaving}
+        storageSource={historyStorageSource}
+        onChangeVisibility={handleChangeVisibility}
+      />
 
       {campaigns.length === 0 && historicalRecords.length === 0 && moduleHistoryBenchmarks.length === 0 ? (
         <div className="glass-panel" style={{ padding: '3rem 2rem', textAlign: 'center', borderRadius: '18px' }}>

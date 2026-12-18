@@ -116,6 +116,8 @@ export const computeRecordScores = (
  */
 export const buildHistoricalAnalytics = ({
   historicalRecords = [],
+  sharedTeacherRecords = null,
+  teacherVisibilityByUid = null,
   liveYearLabel = '',
   liveAnalytics = null,
   usersByUid = {},
@@ -131,15 +133,6 @@ export const buildHistoricalAnalytics = ({
     if (!curso) return;
     existingYears.add(curso);
     const { nota, notaPr } = computeRecordScores(rec, template, { adjustParticipation });
-    const cleanEmail = rec.profesorEmail ? String(rec.profesorEmail).trim().toLowerCase() : null;
-    const matchedUser =
-      (rec.profesorUid && usersByUid[rec.profesorUid]) ||
-      (cleanEmail && usersByEmail[cleanEmail]) ||
-      null;
-
-    const resolvedName = matchedUser
-      ? normalizePersonName(`${matchedUser.nombre || ''} ${matchedUser.apellidos || ''}`.trim())
-      : normalizePersonName(rec.profesorNombre || '');
 
     allRecords.push({
       ...rec,
@@ -149,30 +142,18 @@ export const buildHistoricalAnalytics = ({
       asignaturaSigla: rec.asignaturaSigla || '',
       asignaturaSiglaCanonica:
         rec.asignaturaSiglaCanonica || canonicalizeModuleSigla(rec.asignaturaSigla, rec.grupoNombre),
-      profesorUid: matchedUser?.id || rec.profesorUid || null,
-      profesorEmail: cleanEmail || (matchedUser?.email ? matchedUser.email.toLowerCase() : null),
-      profesorNombre: resolvedName || null,
-      profesorSiglas:
-        rec.profesorSiglas ||
-        (resolvedName ? getProfessorSiglas(resolvedName, matchedUser) : null),
       nota,
       notaPr,
       isLive: false
     });
   });
 
-  // Incorporar datos vivos del curso actual (si aún no están congelados en históricos)
+  // Incorporar datos vivos del curso actual en agregados de Dpto/Ciclo/Módulo (despersonalizados)
   if (liveYearLabel && liveAnalytics?.columns?.length > 0 && !existingYears.has(liveYearLabel)) {
     const finalMetrics = liveAnalytics.finalView?.metricsByImp || {};
     liveAnalytics.columns.forEach((col) => {
       const m = finalMetrics[col.imparticionId];
       if (!m || !m.participantes || m.participantes <= 0) return;
-
-      const userObj = col.profesorId ? usersByUid[col.profesorId] : null;
-      const email = userObj?.email ? userObj.email.trim().toLowerCase() : null;
-      const cleanName = userObj
-        ? normalizePersonName(`${userObj.nombre || ''} ${userObj.apellidos || ''}`.trim())
-        : normalizePersonName(col.profesorNombre || '');
 
       allRecords.push({
         id: `live__${liveYearLabel}__${col.imparticionId}`,
@@ -182,7 +163,78 @@ export const buildHistoricalAnalytics = ({
         asignaturaSigla: col.asignaturaSigla || '',
         asignaturaSiglaCanonica: canonicalizeModuleSigla(col.asignaturaSigla, col.grupoNombre),
         asignaturaNombre: col.asignaturaNombre || col.asignaturaSigla,
-        profesorUid: col.profesorId || null,
+        participacion: m.participacion ?? null,
+        itemScores: m.itemScores || {},
+        nota: m.nota ?? null,
+        notaPr: m.notaPr ?? null,
+        isLive: true
+      });
+    });
+  }
+
+  // Registros nominales para la sub-pestaña "Por Profesor" (estrictamente filtrados por consentimiento y docentes activos)
+  const nominalSourceRecords = [];
+  const existingTeacherYears = new Set();
+  const baseNominalInput = Array.isArray(sharedTeacherRecords) ? sharedTeacherRecords : [];
+
+  baseNominalInput.forEach((rec) => {
+    const curso = String(rec.cursoAcademicoLabel || '').trim();
+    if (!curso) return;
+    existingTeacherYears.add(curso);
+    const { nota, notaPr } = computeRecordScores(rec, template, { adjustParticipation });
+    const cleanEmail = rec.profesorEmail ? String(rec.profesorEmail).trim().toLowerCase() : null;
+    const matchedUser =
+      (rec.profesorUid && usersByUid[rec.profesorUid]) ||
+      (cleanEmail && usersByEmail[cleanEmail]) ||
+      null;
+    if (!matchedUser) return;
+
+    const resolvedName = normalizePersonName(
+      `${matchedUser.nombre || ''} ${matchedUser.apellidos || ''}`.trim()
+    );
+
+    nominalSourceRecords.push({
+      ...rec,
+      cursoAcademicoLabel: curso,
+      cursoOrden: Number(rec.cursoOrden) || getAcademicYearOrder(curso),
+      grupoNombre: rec.grupoNombre || '',
+      asignaturaSigla: rec.asignaturaSigla || '',
+      asignaturaSiglaCanonica:
+        rec.asignaturaSiglaCanonica || canonicalizeModuleSigla(rec.asignaturaSigla, rec.grupoNombre),
+      profesorUid: matchedUser.id,
+      profesorEmail: matchedUser.email ? matchedUser.email.toLowerCase() : cleanEmail,
+      profesorNombre: resolvedName || rec.profesorNombre || null,
+      profesorSiglas:
+        rec.profesorSiglas || (resolvedName ? getProfessorSiglas(resolvedName, matchedUser) : null),
+      nota,
+      notaPr,
+      isLive: false
+    });
+  });
+
+  // Incorporar datos vivos del curso actual SOLO para docentes que hayan autorizado compartir con el rol consultante
+  if (liveYearLabel && liveAnalytics?.columns?.length > 0 && !existingTeacherYears.has(liveYearLabel)) {
+    const finalMetrics = liveAnalytics.finalView?.metricsByImp || {};
+    liveAnalytics.columns.forEach((col) => {
+      if (!col.profesorId) return;
+      if (!teacherVisibilityByUid || !teacherVisibilityByUid[col.profesorId]?.allowed) return;
+      const m = finalMetrics[col.imparticionId];
+      if (!m || !m.participantes || m.participantes <= 0) return;
+
+      const userObj = usersByUid[col.profesorId];
+      if (!userObj) return;
+      const email = userObj.email ? userObj.email.trim().toLowerCase() : null;
+      const cleanName = normalizePersonName(`${userObj.nombre || ''} ${userObj.apellidos || ''}`.trim());
+
+      nominalSourceRecords.push({
+        id: `live__${liveYearLabel}__${col.imparticionId}`,
+        cursoAcademicoLabel: liveYearLabel,
+        cursoOrden: getAcademicYearOrder(liveYearLabel),
+        grupoNombre: col.grupoNombre || '',
+        asignaturaSigla: col.asignaturaSigla || '',
+        asignaturaSiglaCanonica: canonicalizeModuleSigla(col.asignaturaSigla, col.grupoNombre),
+        asignaturaNombre: col.asignaturaNombre || col.asignaturaSigla,
+        profesorUid: col.profesorId,
         profesorEmail: email,
         profesorNombre: cleanName || null,
         profesorSiglas: col.profesorSiglas || getProfessorSiglas(cleanName, userObj),
@@ -240,9 +292,9 @@ export const buildHistoricalAnalytics = ({
     };
   });
 
-  // 2. Línea temporal por Profesor (agrupación por email oficial, o por nombre si no tiene email)
+  // 2. Línea temporal por Profesor (solo docentes activos que han autorizado compartir)
   const teacherMap = new Map();
-  allRecords.forEach((r) => {
+  nominalSourceRecords.forEach((r) => {
     if (!r.profesorNombre && !r.profesorEmail) return;
     const key = r.profesorEmail
       ? `email:${r.profesorEmail}`
@@ -380,7 +432,6 @@ export const buildHistoricalAnalytics = ({
           byGroup[gName] = {
             nota: r.nota,
             notaPr: r.notaPr,
-            profesorNombre: r.profesorNombre || 'Sin asignar',
             isLive: r.isLive
           };
         });
@@ -394,7 +445,6 @@ export const buildHistoricalAnalytics = ({
             .map((r) => ({
               grupoNombre: r.grupoNombre,
               asignaturaSigla: r.asignaturaSigla,
-              profesorNombre: r.profesorNombre || 'Sin asignar',
               nota: r.nota,
               notaPr: r.notaPr,
               participacion: r.participacion,
@@ -469,7 +519,6 @@ export const buildHistoricalAnalytics = ({
           entries: recs.map((r) => ({
             grupoNombre: r.grupoNombre,
             asignaturaSigla: r.asignaturaSigla,
-            profesorNombre: r.profesorNombre || 'Sin asignar',
             nota: r.nota,
             notaPr: r.notaPr,
             participacion: r.participacion,

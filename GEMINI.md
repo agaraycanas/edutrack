@@ -24,6 +24,7 @@ Este archivo se carga automáticamente al abrir el repositorio **EduTrack** en A
 - **Cumplimiento Comunidad de Madrid (obligatorio en todo desarrollo futuro)**: Todo lo que se implemente a partir de ahora debe plegarse estrictamente a los requerimientos de seguridad y privacidad de la Comunidad de Madrid (RGPD, LOPDGDD, AEPD, ENS y directrices de la DPD de la Consejería de Educación / EducaMadrid; ver `docs/PRIVACIDAD_Y_NORMATIVA.md`).
   - No debilitar reglas de acceso (`firestore.rules` / `storage.rules`), no introducir telemetría/analítica externa ni exponer datos personales (especialmente de alumnado) a terceros no autorizados.
 - **Preparación para migración a EducaMadrid**: Está prevista a corto plazo una migración desde Firestore hacia un espacio/servidor en **EducaMadrid**. Evitar acoplamientos innecesarios a servicios propietarios de Firebase/Google y mantener la lógica de negocio y acceso a datos lo más limpia y desacoplada posible.
+- **Mantenimiento vivo de la Guía de Recuperación (`docs/GUIA_RECUPERACION.md`)**: Siempre que se añada o modifique un secreto en Secret Manager, una colección crítica en Firestore, una Cloud Function con región/configuración especial, una extensión de Firebase, un almacenamiento externo (Cloud EducaMadrid) o un paso necesario de despliegue/restauración, actualizar inmediatamente `docs/GUIA_RECUPERACION.md` y su registro de cambios.
 
 ## Continuidad entre Sesiones y Equipos
 
@@ -32,5 +33,7 @@ Para mantener el contexto sincronizado entre cualquier ubicación vía Git:
   - `aicontext.md` — Estado general del proyecto, stack y arquitectura.
   - `CONTINUATION_NOTES.md` — Bitácora activa de la última sesión y próximos pasos inmediatos.
   - `docs/PRIVACIDAD_Y_NORMATIVA.md` — Análisis normativo (RGPD/LOPDGDD/AEPD/ENS/DPD Comunidad de Madrid/EducaMadrid), medidas ya aplicadas y opciones para datos de alumnos.
+  - `docs/ARQUITECTURA_PRIVACIDAD_DOCENTE.md` — Diseño de privacidad, visibilidad y custodia para valoraciones docentes.
+  - `docs/GUIA_RECUPERACION.md` — Inventario de backups/secretos y procedimiento de recuperación ante desastres.
   - `TODO.md` — Pendientes generales.
 - Cuando se cierren hitos relevantes o el usuario pida guardar contexto antes de hacer commit/push, actualiza `CONTINUATION_NOTES.md` (y `aicontext.md` / `docs/` si cambió la arquitectura o decisiones clave) para que cualquier otra sesión en otro equipo herede el estado exacto.

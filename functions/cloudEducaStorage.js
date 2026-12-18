@@ -84,6 +84,30 @@ export function buildAcademicYearDirPath(cursoAcademicoId) {
 }
 
 /**
+ * Normaliza un nombre de departamento (ej. "Informática") a un segmento seguro de ruta WebDAV.
+ */
+export function sanitizeDepartmentSlug(departamento = '') {
+  const normalized = String(departamento || 'general')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 80);
+  return assertSafePathSegment(normalized || 'general', 'departamento');
+}
+
+/**
+ * Ruta cifrada en Cloud EducaMadrid para el histórico nominal de encuestas docentes
+ * de un centro y departamento (nunca almacenado en claro en Firestore).
+ */
+export function buildTeacherHistoryPath(iesId, departamento = 'general') {
+  const safeIes = assertSafePathSegment(iesId, 'iesId');
+  const safeDept = sanitizeDepartmentSlug(departamento);
+  return `historico_docentes/${safeIes}/${safeDept}.enc.json`;
+}
+
+/**
  * Adaptador desacoplado de almacenamiento cifrado sobre Cloud EducaMadrid (Nextcloud Public WebDAV).
  * Diseñado con interfaz simple (readEncryptedJson / writeEncryptedJson / updateEncryptedJson / deletePath)
  * para facilitar en el futuro sustituirlo por almacenamiento local en el servidor propio del IES.

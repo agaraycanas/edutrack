@@ -43,11 +43,21 @@ import SurveyAdjustmentsBar from '../../components/surveys/SurveyAdjustmentsBar'
 import SurveyHistoryPanel from '../../components/surveys/SurveyHistoryPanel';
 import { PrivacyCryptoFooter } from '../../components/surveys/PrivacyCryptoModal';
 import {
+  PRIVACY_NOTICE_VERSION,
+  TeacherPrivacyButton,
+  TeacherPrivacyFirstVisitBanner
+} from '../../components/surveys/TeacherPrivacyModal';
+import {
   openCampaignInstancesFromRoster,
   closeAndPurgeCampaign,
   deleteCampaignSecure,
   getOrCreateGroupSurveyLink,
-  buildGroupSurveyUrl
+  buildGroupSurveyUrl,
+  getMySurveyPrivacySettings,
+  updateMySurveyPrivacySettings,
+  getDepartmentTeacherVisibilityMap,
+  getDepartmentHistoricalSurveys,
+  migrateHistoricalSurveysToCloudEduca
 } from '../../services/surveyService';
 import {
   DEFAULT_SURVEY_TEMPLATE,
@@ -131,6 +141,13 @@ export default function DepartmentSurveys() {
   const [instances, setInstances] = useState([]);
   const [responses, setResponses] = useState([]);
   const [historicalRecords, setHistoricalRecords] = useState([]);
+  const [historicalSharedTeacherRecords, setHistoricalSharedTeacherRecords] = useState([]);
+  const [historyPrivacySummary, setHistoryPrivacySummary] = useState(null);
+  const [historyStorageSource, setHistoryStorageSource] = useState(null);
+  const [teacherVisibilityByUid, setTeacherVisibilityByUid] = useState({});
+  const [visibilitySummary, setVisibilitySummary] = useState(null);
+  const [showPrivacyBanner, setShowPrivacyBanner] = useState(false);
+  const [ackSaving, setAckSaving] = useState(false);
   const [staffEmailsSet, setStaffEmailsSet] = useState(new Set());
   const [expandedCampIds, setExpandedCampIds] = useState(new Set());
   const [expandedTreeKeys, setExpandedTreeKeys] = useState(new Set());
@@ -269,6 +286,45 @@ export default function DepartmentSurveys() {
     fetchInitial();
   }, [activeIesId, activeRole]);
 
+  // 1b. Comprobar aviso de privacidad de primera visita en Encuestas
+  useEffect(() => {
+    let active = true;
+    const localKey = `edutrack_teacher_privacy_ack_${PRIVACY_NOTICE_VERSION}`;
+    const localAck = localStorage.getItem(localKey) === '1';
+
+    getMySurveyPrivacySettings()
+      .then((res) => {
+        if (!active || !res) return;
+        const acknowledged = !!res.hasAcknowledgedNotice || localAck;
+        setShowPrivacyBanner(!acknowledged);
+        if (res.hasAcknowledgedNotice) {
+          localStorage.setItem(localKey, '1');
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setShowPrivacyBanner(!localAck);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleAcknowledgePrivacyBanner = async () => {
+    const localKey = `edutrack_teacher_privacy_ack_${PRIVACY_NOTICE_VERSION}`;
+    setAckSaving(true);
+    try {
+      await updateMySurveyPrivacySettings({ acknowledgeNotice: true });
+    } catch {
+      // Fallback local si la Cloud Function aún no se ha desplegado
+    } finally {
+      localStorage.setItem(localKey, '1');
+      setShowPrivacyBanner(false);
+      setAckSaving(false);
+    }
+  };
+
   // 2. Cargar datos del año y departamento seleccionado
   const loadDepartmentSurveyData = useCallback(async () => {
     if (!activeIesId || !selectedYearId) return;
@@ -344,12 +400,11 @@ export default function DepartmentSurveys() {
               where('iesId', '==', activeIesId)
             );
 
-      const [assignSnap, campSnap, instSnap, respSnap, histSnap] = await Promise.all([
+      const [assignSnap, campSnap, instSnap, respSnap] = await Promise.all([
         getDocs(assignQuery),
         getDocs(campQuery),
         getDocs(instQuery),
-        getDocs(respQuery),
-        getDocs(histQuery)
+        getDocs(respQuery)
       ]);
 
       const assigns = assignSnap.docs
@@ -365,7 +420,50 @@ export default function DepartmentSurveys() {
       setCampaigns(camps);
       setInstances(instSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
       setResponses(respSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
-      setHistoricalRecords(histSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
+
+      // Cargar mapa de visibilidad docente del curso actual (en servidor)
+      try {
+        const visRes = await getDepartmentTeacherVisibilityMap({
+          iesId: activeIesId,
+          departamento: userDept,
+          viewerRole: activeRole
+        });
+        setTeacherVisibilityByUid(visRes?.visibilityByUid || {});
+        setVisibilitySummary(visRes?.summary || null);
+      } catch {
+        setTeacherVisibilityByUid({});
+        setVisibilitySummary(null);
+      }
+
+      // Cargar histórico departamental filtrado en servidor (Cloud EducaMadrid cifrado + fallback)
+      try {
+        const histRes = await getDepartmentHistoricalSurveys({
+          iesId: activeIesId,
+          departamento: userDept,
+          viewerRole: activeRole
+        });
+        setHistoricalRecords(Array.isArray(histRes?.aggregatedRecords) ? histRes.aggregatedRecords : []);
+        setHistoricalSharedTeacherRecords(
+          Array.isArray(histRes?.sharedTeacherRecords) ? histRes.sharedTeacherRecords : []
+        );
+        setHistoryPrivacySummary(histRes?.privacySummary || null);
+        setHistoryStorageSource(histRes?.storageSource || null);
+      } catch {
+        // Fallback seguro si la Cloud Function aún no se ha desplegado: despersonaliza agregados y no expone nominales
+        const histSnap = await getDocs(histQuery);
+        const anonRecords = histSnap.docs.map((d) => {
+          const copy = { id: d.id, ...d.data() };
+          delete copy.profesorNombre;
+          delete copy.profesorEmail;
+          delete copy.profesorUid;
+          delete copy.profesorSiglas;
+          return copy;
+        });
+        setHistoricalRecords(anonRecords);
+        setHistoricalSharedTeacherRecords([]);
+        setHistoryPrivacySummary(null);
+        setHistoryStorageSource('firestore_legacy');
+      }
 
       // Si no hay convocatorias todavía, llevar directamente a la pestaña de convocatorias (salvo en histórico)
       if (camps.length === 0) {
@@ -482,7 +580,9 @@ export default function DepartmentSurveys() {
   };
 
   const sortedTeacherSummary = useMemo(() => {
-    const list = [...analytics.teacherSummary];
+    const list = analytics.teacherSummary.filter(
+      (t) => t.profesorId && teacherVisibilityByUid?.[t.profesorId]?.allowed === true
+    );
     const { key, dir } = teacherSort;
     const mult = dir === 'asc' ? 1 : -1;
 
@@ -519,7 +619,17 @@ export default function DepartmentSurveys() {
     });
 
     return list;
-  }, [analytics.teacherSummary, teacherSort]);
+  }, [analytics.teacherSummary, teacherVisibilityByUid, teacherSort]);
+
+  const handleMigrateHistoryToCloudEduca = async ({ purgeFirestoreAfterBackup = false } = {}) => {
+    const res = await migrateHistoricalSurveysToCloudEduca({
+      iesId: activeIesId,
+      departamento: userDept,
+      purgeFirestoreAfterBackup
+    });
+    await loadDepartmentSurveyData();
+    return res;
+  };
 
   const currentMatrixData = useMemo(() => {
     if (selectedMatrixView === 'FINAL') return analytics.finalView;
@@ -1275,7 +1385,8 @@ export default function DepartmentSurveys() {
       academicYearLabel: selectedYearObj?.nombre || '',
       department: userDept,
       template: activeTemplate,
-      analytics
+      analytics,
+      visibleTeacherSummary: sortedTeacherSummary
     });
     showToast('Archivo Excel descargado correctamente.');
   };
@@ -1375,8 +1486,18 @@ export default function DepartmentSurveys() {
             <Plus size={16} />
             Publicar
           </button>
+
+          <TeacherPrivacyButton compact storageSource={historyStorageSource} />
         </div>
       </header>
+
+      <TeacherPrivacyFirstVisitBanner
+        visible={showPrivacyBanner}
+        onAcknowledge={handleAcknowledgePrivacyBanner}
+        acknowledging={ackSaving}
+        roleContext="management"
+        storageSource={historyStorageSource}
+      />
 
       {/* Navegación por pestañas en barra segmentada de una sola línea */}
       <div style={styles.tabsWrapper}>
@@ -1570,7 +1691,7 @@ export default function DepartmentSurveys() {
                           <th
                             key={col.imparticionId}
                             onClick={() => setDrilldownCol(col)}
-                            title={`${col.asignaturaNombre} (${col.grupoNombre}) — Prof: ${col.profesorNombre}. Pulsa para ver detalle`}
+                            title={`${col.asignaturaNombre} (${col.grupoNombre}). Pulsa para ver detalle del módulo`}
                             style={{
                               ...styles.matrixModTh,
                               borderLeft: cIdx === 0 ? `2px solid ${cs.border}` : '1px solid rgba(255,255,255,0.06)',
@@ -1644,32 +1765,6 @@ export default function DepartmentSurveys() {
                             </td>
                           );
                         });
-                      })}
-                    </tr>
-
-                    {/* Fila PROF */}
-                    <tr>
-                      <td colSpan={2} style={{ ...styles.stickyLabel, fontWeight: '700', color: 'var(--text-secondary)', background: '#13172a' }}>
-                        PROF
-                      </td>
-                      {analytics.groupedColumns.map((grp) => {
-                        const cs = getCycleStyle(grp.parsed.ciclo);
-                        return grp.columns.map((col, cIdx) => (
-                          <td
-                            key={col.imparticionId}
-                            title={col.profesorNombre}
-                            style={{
-                              ...styles.matrixCell,
-                              background: 'rgba(255,255,255,0.03)',
-                              color: '#e2e8f0',
-                              fontWeight: '700',
-                              fontSize: '0.72rem',
-                              borderLeft: cIdx === 0 ? `2px solid ${cs.border}` : undefined
-                            }}
-                          >
-                            {col.profesorSiglas}
-                          </td>
-                        ));
                       })}
                     </tr>
 
@@ -1815,7 +1910,7 @@ export default function DepartmentSurveys() {
                                             score: val,
                                             distribution: m?.itemDistributions?.[q.id] || {},
                                             contextTitle: `${col.grupoNombre} · ${col.asignaturaSigla} — ${viewLabel}`,
-                                            profesorNombre: col.profesorNombre
+                                            profesorNombre: ''
                                           })
                                       : undefined
                                   }
@@ -1892,9 +1987,12 @@ export default function DepartmentSurveys() {
                 </table>
               </div>
 
-              <p style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '0.85rem' }}>
-                Pulsa en la cabecera o nota de cualquier módulo para ver su comparativa detallada entre evaluaciones. Los comentarios abiertos de los alumnos son estrictamente privados de cada profesor.
-              </p>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginTop: '0.85rem' }}>
+                <p style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', margin: 0 }}>
+                  Cuadro de calidad por módulo (sin siglas ni identidades docentes). Pulsa en cualquier módulo para ver su comparativa entre evaluaciones. Los comentarios abiertos son estrictamente privados de cada profesor.
+                </p>
+                <TeacherPrivacyButton compact storageSource={historyStorageSource} />
+              </div>
             </div>
           )}
         </>
@@ -1905,16 +2003,38 @@ export default function DepartmentSurveys() {
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.5fr) minmax(300px, 1fr)', gap: '1.25rem', alignItems: 'start' }}>
           {/* Tabla Resumen Profesores */}
           <div className="glass-panel" style={{ padding: '1.25rem', borderRadius: '18px' }}>
-            <h2 style={{ fontSize: '1.2rem', fontWeight: '800', marginBottom: '0.35rem' }}>
-              Evolución por Profesor (Nota PR)
-            </h2>
-            <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginBottom: '1rem' }}>
-              Media de los 4 ítems docentes (Domina, Expone, Resuelve dudas, Motiva) sobre 10.
-            </p>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.6rem', marginBottom: '0.35rem' }}>
+              <div>
+                <h2 style={{ fontSize: '1.2rem', fontWeight: '800', marginBottom: '0.25rem' }}>
+                  Evolución por Profesor (Nota PR)
+                </h2>
+                <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', margin: 0 }}>
+                  Media de los 4 ítems docentes (Domina, Expone, Resuelve dudas, Motiva) sobre 10 · Solo docentes que han habilitado la compartición.
+                </p>
+              </div>
+              <TeacherPrivacyButton compact storageSource={historyStorageSource} />
+            </div>
 
-            {analytics.teacherSummary.length === 0 ? (
-              <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
-                No hay datos disponibles todavía.
+            {visibilitySummary && (
+              <div
+                style={{
+                  marginTop: '0.65rem',
+                  marginBottom: '0.9rem',
+                  padding: '0.55rem 0.8rem',
+                  borderRadius: '10px',
+                  background: 'rgba(16, 185, 129, 0.08)',
+                  border: '1px solid rgba(16, 185, 129, 0.25)',
+                  fontSize: '0.77rem',
+                  color: '#cbd5e1'
+                }}
+              >
+                Mostrando <strong>{sortedTeacherSummary.length}</strong> de <strong>{analytics.teacherSummary.length}</strong> docentes con encuestas en este curso ({Math.max(0, analytics.teacherSummary.length - sortedTeacherSummary.length)} en modo privado «Solo yo»). Sus módulos sí computan en la Matriz y en las medias de grupo/ciclo/departamento.
+              </div>
+            )}
+
+            {sortedTeacherSummary.length === 0 ? (
+              <div style={{ padding: '2rem 1.25rem', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.86rem', lineHeight: '1.5' }}>
+                Ningún docente ha habilitado todavía la compartición nominal con este rol (privacidad por defecto: <strong>«Solo yo»</strong>). Las medias por módulo, grupo y curso siguen disponibles en la Matriz y en el cuadro contiguo.
               </div>
             ) : (
               <div className="table-scroll-wrapper" style={{ maxHeight: '62vh' }}>
@@ -3100,6 +3220,11 @@ export default function DepartmentSurveys() {
       {activeTab === 'historico' && (
         <SurveyHistoryPanel
           historicalRecords={historicalRecords}
+          sharedTeacherRecords={historicalSharedTeacherRecords}
+          teacherVisibilityByUid={teacherVisibilityByUid}
+          privacySummary={historyPrivacySummary}
+          historyStorageSource={historyStorageSource}
+          onMigrateToCloudEduca={handleMigrateHistoryToCloudEduca}
           liveYearLabel={selectedYearObj?.nombre || ''}
           liveAnalytics={historyLiveAnalytics}
           usersList={Object.values(professorsMap)}
@@ -3354,9 +3479,8 @@ export default function DepartmentSurveys() {
       >
         {drilldownCol && (
           <div>
-            <p style={{ fontSize: '0.88rem', marginBottom: '1rem' }}>
-              Profesor/a: <strong style={{ color: 'var(--text-primary)' }}>{drilldownCol.profesorNombre}</strong>{' '}
-              ({drilldownCol.profesorSiglas})
+            <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginBottom: '1rem' }}>
+              Comparativa de métricas agregadas del módulo entre evaluaciones (vista despersonalizada sin datos nominales del docente).
             </p>
 
             <div style={{ overflowX: 'auto' }}>

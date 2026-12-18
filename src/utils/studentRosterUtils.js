@@ -194,50 +194,53 @@ export const computeEffectiveStudents = (groupStudents = [], overrideDoc = null)
 };
 
 /**
- * Exporta el cuadro completo de encuestas (Resumen Profesores + FINAL + Evaluaciones) a un archivo Excel (.xlsx).
+ * Exporta el cuadro de encuestas (FINAL + Evaluaciones sin siglas docentes,
+ * y hoja Profesores únicamente con docentes que hayan autorizado compartir) a Excel (.xlsx).
  */
 export const exportAnalyticsToExcel = ({
   academicYearLabel = '',
   department = '',
   template,
-  analytics
+  analytics,
+  visibleTeacherSummary = []
 }) => {
   const wb = XLSX.utils.book_new();
   const closedQuestions = getAllClosedQuestions(template);
 
-  // Hoja 1: Resumen de Profesores
-  const profHeader = ['Nombre', 'Siglas', 'Media Final'];
-  analytics.orderedCampaigns.forEach((c) => {
-    profHeader.push(c.titulo);
-    profHeader.push('Dif.');
-  });
-
-  const profRows = [profHeader];
-  analytics.teacherSummary.forEach((t) => {
-    const row = [
-      t.profesorNombre,
-      t.profesorSiglas,
-      t.mediaFinal !== null ? Number(t.mediaFinal.toFixed(2)) : ''
-    ];
+  // Hoja 1 (solo si hay docentes que hayan habilitado la compartición): Resumen de Profesores
+  if (Array.isArray(visibleTeacherSummary) && visibleTeacherSummary.length > 0) {
+    const profHeader = ['Nombre', 'Siglas', 'Media Final'];
     analytics.orderedCampaigns.forEach((c) => {
-      const info = t.perCampaign[c.id];
-      row.push(info?.notaPr !== null && info?.notaPr !== undefined ? Number(info.notaPr.toFixed(2)) : '');
-      row.push(info?.dif !== null && info?.dif !== undefined ? Number(info.dif.toFixed(2)) : '');
+      profHeader.push(c.titulo);
+      profHeader.push('Dif.');
     });
-    profRows.push(row);
-  });
 
-  const wsProf = XLSX.utils.aoa_to_sheet(profRows);
-  XLSX.utils.book_append_sheet(wb, wsProf, 'Profesores');
+    const profRows = [profHeader];
+    visibleTeacherSummary.forEach((t) => {
+      const row = [
+        t.profesorNombre,
+        t.profesorSiglas,
+        t.mediaFinal !== null ? Number(t.mediaFinal.toFixed(2)) : ''
+      ];
+      analytics.orderedCampaigns.forEach((c) => {
+        const info = t.perCampaign[c.id];
+        row.push(info?.notaPr !== null && info?.notaPr !== undefined ? Number(info.notaPr.toFixed(2)) : '');
+        row.push(info?.dif !== null && info?.dif !== undefined ? Number(info.dif.toFixed(2)) : '');
+      });
+      profRows.push(row);
+    });
 
-  // Helper para construir una hoja matriz (FINAL o cada campaña)
+    const wsProf = XLSX.utils.aoa_to_sheet(profRows);
+    XLSX.utils.book_append_sheet(wb, wsProf, 'Profesores');
+  }
+
+  // Helper para construir una hoja matriz despersonalizada por módulo (sin fila PROF ni iniciales)
   const buildMatrixSheet = (title, viewData) => {
     const rows = [];
     const rGroups = ['', title];
     const rMods = ['', viewData.mediaGlobal !== null ? Number(viewData.mediaGlobal.toFixed(2)) : ''];
     const rNota = ['', 'NOTA'];
     const rNotaPr = ['', 'Nota PR'];
-    const rProf = ['', 'PROF'];
     const rResp = [
       'Resp.',
       viewData.totalAlumnosGlobal > 0
@@ -253,7 +256,6 @@ export const exportAnalyticsToExcel = ({
         rMods.push(col.asignaturaSigla);
         rNota.push(m?.nota !== null && m?.nota !== undefined ? Number(m.nota.toFixed(2)) : '');
         rNotaPr.push(m?.notaPr !== null && m?.notaPr !== undefined ? Number(m.notaPr.toFixed(2)) : '');
-        rProf.push(col.profesorSiglas);
         rResp.push(
           m?.totalAlumnos > 0
             ? `${m.participantes || 0}/${m.totalAlumnos}`
@@ -265,7 +267,7 @@ export const exportAnalyticsToExcel = ({
       });
     });
 
-    rows.push(rGroups, rMods, rNota, rNotaPr, rProf, rResp, rPart);
+    rows.push(rGroups, rMods, rNota, rNotaPr, rResp, rPart);
 
     let lastSection = '';
     closedQuestions.forEach((q) => {

@@ -93,7 +93,7 @@ export const buildSurveyReportModel = ({
     return avgOf(vals);
   };
 
-  let colWeights = [];
+  let colWeights;
   const headerRows = [];
   const bodyRows = [];
 
@@ -101,7 +101,6 @@ export const buildSurveyReportModel = ({
     colWeights = [
       1.3, // Grupo
       1.1, // Mód.
-      0.9, // Prof.
       1.0, // Resp.
       0.9, // Part.
       1.0, // NOTA
@@ -114,7 +113,6 @@ export const buildSurveyReportModel = ({
     headerRows.push([
       { text: 'Grupo', rowSpan: 2, bg: '#1e293b', textColor: '#ffffff', bold: true },
       { text: 'Mód.', rowSpan: 2, bg: '#1e293b', textColor: '#ffffff', bold: true },
-      { text: 'Prof.', rowSpan: 2, bg: '#1e293b', textColor: '#ffffff', bold: true },
       { text: 'Resp.', rowSpan: 2, bg: '#1e293b', textColor: '#ffffff', bold: true },
       { text: 'Part.', rowSpan: 2, bg: '#1e293b', textColor: '#ffffff', bold: true },
       { text: 'NOTA', rowSpan: 2, bg: '#0f172a', textColor: '#ffffff', bold: true },
@@ -168,7 +166,6 @@ export const buildSurveyReportModel = ({
 
           row.push(
             { text: col.asignaturaSigla, bg: '#f8fafc', textColor: '#0f172a', bold: true },
-            { text: col.profesorSiglas, bg: '#ffffff', textColor: '#334155' },
             { text: formatParticipationRatio(m?.participantes, m?.totalAlumnos), bg: '#ffffff', textColor: '#475569' },
             { text: formatPercent(m?.participacion), bg: '#ffffff', textColor: '#475569' },
             { text: formatScore(m?.nota), bg: notaHeat.bg, textColor: notaHeat.text, bold: true },
@@ -211,7 +208,7 @@ export const buildSurveyReportModel = ({
       const gNotaH = getLightHeatmapStyle(viewData.mediaGlobal);
       const gPrH = getLightHeatmapStyle(globalNotaPr);
       bodyRows.push([
-        { text: 'MEDIA GLOBAL', colSpan: 3, bg: '#1e293b', textColor: '#ffffff', bold: true, align: 'right' },
+        { text: 'MEDIA GLOBAL', colSpan: 2, bg: '#1e293b', textColor: '#ffffff', bold: true, align: 'right' },
         { text: respGlobalText, bg: '#e2e8f0', textColor: '#0f172a', bold: true },
         { text: partGlobalText, bg: '#e2e8f0', textColor: '#0f172a', bold: true },
         { text: mediaGlobalText, bg: gNotaH.bg, textColor: gNotaH.text, bold: true },
@@ -323,7 +320,6 @@ export const buildSurveyReportModel = ({
     colWeights = [
       1.35, // Grupo
       1.15, // Mód.
-      0.95, // Prof.
       1.1, // Resp.
       0.95, // Part.
       1.05, // NOTA
@@ -336,7 +332,6 @@ export const buildSurveyReportModel = ({
     headerRows.push([
       { text: 'Grupo', bg: '#1e293b', textColor: '#ffffff', bold: true },
       { text: 'Mód.', bg: '#1e293b', textColor: '#ffffff', bold: true },
-      { text: 'Prof.', bg: '#1e293b', textColor: '#ffffff', bold: true },
       { text: 'Resp.', bg: '#1e293b', textColor: '#ffffff', bold: true },
       { text: 'Part.', bg: '#1e293b', textColor: '#ffffff', bold: true },
       { text: 'NOTA', bg: '#0f172a', textColor: '#ffffff', bold: true },
@@ -380,7 +375,6 @@ export const buildSurveyReportModel = ({
 
           row.push(
             { text: col.asignaturaSigla, bg: '#f8fafc', textColor: '#0f172a', bold: true },
-            { text: col.profesorSiglas, bg: '#ffffff', textColor: '#334155' },
             { text: formatParticipationRatio(m?.participantes, m?.totalAlumnos), bg: '#ffffff', textColor: '#475569' },
             { text: formatPercent(m?.participacion), bg: '#ffffff', textColor: '#475569' },
             { text: formatScore(m?.nota), bg: notaHeat.bg, textColor: notaHeat.text, bold: true },
@@ -423,7 +417,7 @@ export const buildSurveyReportModel = ({
       const gPrH = getLightHeatmapStyle(globalNotaPr);
 
       bodyRows.push([
-        { text: 'MEDIA GLOBAL', colSpan: 3, bg: '#1e293b', textColor: '#ffffff', bold: true, align: 'right' },
+        { text: 'MEDIA GLOBAL', colSpan: 2, bg: '#1e293b', textColor: '#ffffff', bold: true, align: 'right' },
         { text: respGlobalText, bg: '#e2e8f0', textColor: '#0f172a', bold: true },
         { text: partGlobalText, bg: '#e2e8f0', textColor: '#0f172a', bold: true },
         { text: mediaGlobalText, bg: gNotaH.bg, textColor: gNotaH.text, bold: true },

@@ -2,26 +2,37 @@
 
 ---
 
-## Sesión Activa (18/12/2026) — Selector DPTO en Gráfica Histórica + Reflexión y Diseño de Privacidad Docente (Sin Deploy)
+## Sesión Activa (18/12/2026) — Convergencia RGPD/CAM en Encuestas e Históricos + Guía de Recuperación (Pendiente de Deploy tras revisión)
 
 ### Qué se ha hecho hoy
 1. **Selector `DPTO` en la gráfica histórica ([SurveyHistoryPanel.jsx](file:///d:/Users/agaray/Desktop/edutrack/src/components/surveys/SurveyHistoryPanel.jsx), [DepartmentSurveys.jsx](file:///d:/Users/agaray/Desktop/edutrack/src/views/management/DepartmentSurveys.jsx)):**
-   - Añadido botón diferenciado **`DPTO`** a la izquierda de `DAM`, `DAW`, `SMR` e `IFC` (con separador visual) y tooltip `Departamento de <nombre_departamento>` para mostrar/ocultar la curva de evolución global del departamento. Commit `16286b6` subido a `main`.
-2. **Análisis normativo y arquitectura de privacidad para valoraciones docentes (CAM / RGPD / LOPDGDD):**
-   - Creado [docs/ARQUITECTURA_PRIVACIDAD_DOCENTE.md](file:///d:/Users/agaray/Desktop/edutrack/docs/ARQUITECTURA_PRIVACIDAD_DOCENTE.md) con el diseño en 3 capas (agregados anónimos en Firestore, desglose nominal cifrado `AES-256-GCM` en Cloud EducaMadrid, comentarios abiertos 100 % privados), el selector de 4 niveles (*Solo yo* por defecto / *Jefatura de Dpto.* / *Jefatura de Estudios* / *Anonimizar al cerrar*), anonimización de ex-docentes del histórico 2015–2026, modal informativo *Política de privacidad y RGPD* y protocolo de copia de seguridad offline de los secretos de Secret Manager.
+   - Añadido botón diferenciado **`DPTO`** a la izquierda de `DAM`, `DAW`, `SMR` e `IFC` (con separador visual) y tooltip `Departamento de <nombre_departamento>` para mostrar/ocultar la curva de evolución global del departamento.
+2. **Documentación normativa, propuesta de departamento y Guía de Recuperación:**
+   - Creado [docs/ARQUITECTURA_PRIVACIDAD_DOCENTE.md](file:///d:/Users/agaray/Desktop/edutrack/docs/ARQUITECTURA_PRIVACIDAD_DOCENTE.md) (diseño en 3 capas, comparativa Antes vs. Después y custodia de claves).
    - Creado [docs/PROPUESTA_REUNION_DEPARTAMENTO.md](file:///d:/Users/agaray/Desktop/edutrack/docs/PROPUESTA_REUNION_DEPARTAMENTO.md) listo para llevar y aprobar en acta en la próxima reunión de departamento.
-   - Actualizado [docs/PRIVACIDAD_Y_NORMATIVA.md](file:///d:/Users/agaray/Desktop/edutrack/docs/PRIVACIDAD_Y_NORMATIVA.md) (Sección 9).
-3. **Deploy pausado a propósito** hasta validar el diseño completo de privacidad docente.
+   - Creada [docs/GUIA_RECUPERACION.md](file:///d:/Users/agaray/Desktop/edutrack/docs/GUIA_RECUPERACION.md) y añadida regla permanente en [GEMINI.md](file:///d:/Users/agaray/Desktop/edutrack/GEMINI.md) para mantenerla siempre al día.
+   - Realizado backup completo offline del proyecto (Cloud EducaMadrid, 4 secretos cifrados en AES-256, `auth-users.json`, exportación de Firestore en bucket `edutrack-803e0-backups-madrid`).
+3. **Implementación completa de convergencia normativa en estadísticas e históricos (verificado con 15/15 tests, 0 errores ESLint, build OK y `--dry-run` de reglas OK):**
+   - **Reglas Firestore ([firestore.rules](file:///d:/Users/agaray/Desktop/edutrack/firestore.rules)):**
+     - `encuesta_comentarios_privados`: lectura **exclusiva** del propio profesor evaluado (`profesorId == request.auth.uid`, retirado `|| isManager()`).
+     - `encuesta_privacidad_docente`: denegación total cliente (`allow read, write: if false;`, solo Cloud Functions).
+     - Permisos de responsables (`jefe_departamento` / `jefe_estudios`) acotados por `iesId` y `departamento` en todas las colecciones `encuesta_*`.
+   - **Backend ([functions/index.js](file:///d:/Users/agaray/Desktop/edutrack/functions/index.js), [functions/cloudEducaStorage.js](file:///d:/Users/agaray/Desktop/edutrack/functions/cloudEducaStorage.js), [src/services/surveyService.js](file:///d:/Users/agaray/Desktop/edutrack/src/services/surveyService.js)):**
+     - 6 nuevas Cloud Functions en `europe-southwest1`: `getMySurveyPrivacySettings`, `updateMySurveyPrivacySettings`, `getDepartmentTeacherVisibilityMap`, `getMyHistoricalSurveys`, `getDepartmentHistoricalSurveys` y `migrateHistoricalSurveysToCloudEduca`.
+     - Privacidad por defecto (`private` = *"Solo yo"*), soporte de 4 niveles (`anon_close`, `private`, `dept`, `studies`), anonimización automática al cierre de instancia/campaña/auto-purga para docentes en `anon_close`, y custodia cifrada (`AES-256-GCM`) del histórico nominal en Cloud EducaMadrid (`historico_docentes/<iesId>/<dept>.enc.json`).
+   - **Frontend ([TeacherPrivacyModal.jsx](file:///d:/Users/agaray/Desktop/edutrack/src/components/surveys/TeacherPrivacyModal.jsx), [TeacherVisibilityCard.jsx](file:///d:/Users/agaray/Desktop/edutrack/src/components/surveys/TeacherVisibilityCard.jsx), [ProfessorSurveys.jsx](file:///d:/Users/agaray/Desktop/edutrack/src/views/profesor/ProfessorSurveys.jsx), [DepartmentSurveys.jsx](file:///d:/Users/agaray/Desktop/edutrack/src/views/management/DepartmentSurveys.jsx), [SurveyHistoryPanel.jsx](file:///d:/Users/agaray/Desktop/edutrack/src/components/surveys/SurveyHistoryPanel.jsx), [surveyHistoryUtils.js](file:///d:/Users/agaray/Desktop/edutrack/src/utils/surveyHistoryUtils.js), [studentRosterUtils.js](file:///d:/Users/agaray/Desktop/edutrack/src/utils/studentRosterUtils.js), [surveyReportHtml.js](file:///d:/Users/agaray/Desktop/edutrack/src/utils/surveyReportHtml.js)):**
+     - Banner de primera visita en Encuestas (profesor y jefatura) + botón permanente **"Política de privacidad y RGPD"** con modal informativo completo y enlaces oficiales (RGPD, LOPDGDD, ENS RD 311/2022, AEPD y DPD Consejería de Educación CAM).
+     - Selector **"¿Con quién comparto esta información?"** en la vista del Profesor (4 opciones + modal de confirmación explícita para `anon_close`).
+     - **Matriz completa sin fila `PROF` (sin iniciales ni nombres)** en pantalla, drilldown, exportación Excel e informe HTML imprimible.
+     - **Histórico → Por Módulo** 100 % despersonalizado (sin `profesorNombre` en tooltips ni tarjetas); **Resumen e Histórico → Por Profesor** filtrados en servidor solo a docentes activos que hayan habilitado la compartición (ex-docentes anonimizados en agregados).
+     - Botón **"Custodiar en Cloud EducaMadrid"** en la cabecera de Histórico para migrar y (opcionalmente) purgar `encuesta_historicos` en Firestore tras verificar lectura/descifrado.
 
 ### Próximo paso inmediato al retomar
-1. **Custodia offline de los 4 secretos de Cloud EducaMadrid** (`firebase functions:secrets:access CENSO_AES_KEY`, `CENSO_HMAC_PEPPER`, `CLOUD_EDUCA_WEBDAV_TOKEN`, `CLOUD_EDUCA_WEBDAV_PASSWORD`) en gestor de contraseñas cifrado antes de almacenar el histórico docente cifrado.
-2. **Revisar y dar visto bueno** a [docs/ARQUITECTURA_PRIVACIDAD_DOCENTE.md](file:///d:/Users/agaray/Desktop/edutrack/docs/ARQUITECTURA_PRIVACIDAD_DOCENTE.md) y [docs/PROPUESTA_REUNION_DEPARTAMENTO.md](file:///d:/Users/agaray/Desktop/edutrack/docs/PROPUESTA_REUNION_DEPARTAMENTO.md).
-3. **Implementar (cuando se confirme) antes del próximo deploy:**
-   - Endurecer `firestore.rules` (`encuesta_comentarios_privados` solo propietario, acotar `isManager()` por `iesId`/`departamento`).
-   - Selector de visibilidad del profesor (`¿Con quién comparto esta información?`) + lógica servidor de visibilidad y anonimización al cierre.
-   - Migración del histórico nominal a Cloud EducaMadrid (`AES-256-GCM`) y anonimización de ex-docentes.
-   - Botón/modal **"Política de privacidad y RGPD"** junto a cada bloque de estadísticas.
-   - Recordar vaciar `TEMP_TEST_STUDENT_EMAILS` antes de cerrar pruebas con alumnado real.
+1. **Revisar los cambios en local** (`npm run dev`) y, cuando el usuario dé luz verde, **desplegar todo**:
+   `npx -y firebase-tools@latest deploy --only firestore:rules,functions,hosting --project edutrack-803e0`
+2. **Tras el deploy:** entrar en **Encuestas → Histórico** y pulsar **"Custodiar en Cloud EducaMadrid"** para mover el histórico nominal cifrado a Cloud EducaMadrid (con verificación íntegra) y dejar 0 datos nominales históricos en Firestore.
+3. Presentar [docs/PROPUESTA_REUNION_DEPARTAMENTO.md](file:///d:/Users/agaray/Desktop/edutrack/docs/PROPUESTA_REUNION_DEPARTAMENTO.md) en la próxima reunión de departamento.
+4. Recordar vaciar `TEMP_TEST_STUDENT_EMAILS` antes de cerrar pruebas con alumnado real.
 
 ---
 

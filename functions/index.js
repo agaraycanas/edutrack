@@ -27,7 +27,8 @@ import {
   createCloudEducaStorage,
   buildGroupRosterPath,
   buildImparticionRosterPath,
-  buildAcademicYearDirPath
+  buildAcademicYearDirPath,
+  buildTeacherHistoryPath
 } from './cloudEducaStorage.js';
 
 if (!admin.apps.length) {
@@ -1173,6 +1174,8 @@ export const closeAndPurgeSurveyInstance = onCall(async (request) => {
     updatedAt: FieldValue.serverTimestamp()
   });
 
+  const teacherAnon = await applyTeacherCloseAnonymizationIfEnabled(instRef, inst);
+
   await Promise.all([
     syncCampaignStatusAfterInstanceClose(inst.campanaId),
     cleanupGroupAccessIfNoActiveInstances(inst.campanaId, inst.grupoId)
@@ -1181,7 +1184,8 @@ export const closeAndPurgeSurveyInstance = onCall(async (request) => {
   return {
     ok: true,
     instanciaId,
-    ...purgeStats
+    ...purgeStats,
+    teacherAnonymized: teacherAnon.anonymized
   };
 });
 
@@ -1218,6 +1222,10 @@ export const closeAndPurgeCampaign = onCall(async (request) => {
       });
     });
     await batch.commit();
+  }
+
+  for (const instDoc of instSnap.docs) {
+    await applyTeacherCloseAnonymizationIfEnabled(instDoc.ref, instDoc.data());
   }
 
   await Promise.all([
@@ -1868,6 +1876,7 @@ export const autoPurgeExpiredSurveys = onSchedule(
       autoClosed: true,
       updatedAt: FieldValue.serverTimestamp()
     });
+    await applyTeacherCloseAnonymizationIfEnabled(docSnap.ref, inst);
     if (inst.campanaId) affectedCampaigns.add(inst.campanaId);
     if (inst.campanaId && inst.grupoId) {
       affectedGroups.set(`${inst.campanaId}__${inst.grupoId}`, {
@@ -2881,5 +2890,553 @@ export const completeTeacherRegistrationWithPassphrase = onCall(async (request) 
     iesNombre: match.iesNombre || '',
     departamento: match.departamento,
     rol: 'profesor'
+  };
+});
+
+// ============================================================================
+// 6. PRIVACIDAD DOCENTE, VISIBILIDAD GRANULAR E HISTÓRICO EN CLOUD EDUCAMADRID
+// ============================================================================
+
+const TEACHER_VISIBILITY_LEVELS = new Set(['anon_close', 'private', 'dept', 'studies']);
+const DEFAULT_TEACHER_VISIBILITY = 'private';
+const PRIVACY_NOTICE_VERSION = '2026-12-v1';
+
+function normalizeTeacherVisibilityLevel(raw) {
+  const clean = String(raw || '').trim();
+  return TEACHER_VISIBILITY_LEVELS.has(clean) ? clean : DEFAULT_TEACHER_VISIBILITY;
+}
+
+function canViewerRoleSeeTeacherNominal(viewerRole, visibilityLevel) {
+  const level = normalizeTeacherVisibilityLevel(visibilityLevel);
+  if (viewerRole === 'jefe_departamento') {
+    return level === 'dept' || level === 'studies';
+  }
+  if (viewerRole === 'jefe_estudios' || viewerRole === 'superadmin') {
+    return level === 'studies';
+  }
+  return false;
+}
+
+/**
+ * Si el docente de una instancia ha elegido "anon_close", al cerrarse la instancia
+ * destruye sus comentarios abiertos y desvincula irreversiblemente su identidad
+ * de respuestas e instancia, conservando solo el aporte anónimo a medias agregadas.
+ */
+async function anonymizeSingleClosedInstance(instRef) {
+  const instId = instRef.id;
+  const commentsDeleted = await deleteQueryInBatches(
+    db.collection('encuesta_comentarios_privados').where('instanciaId', '==', instId)
+  );
+
+  const respSnap = await db
+    .collection('encuesta_respuestas')
+    .where('instanciaId', '==', instId)
+    .get();
+
+  for (let i = 0; i < respSnap.docs.length; i += 400) {
+    const batch = db.batch();
+    respSnap.docs.slice(i, i + 400).forEach((d) => {
+      batch.update(d.ref, {
+        profesorId: null,
+        anonymizedByTeacher: true,
+        anonymizedAt: FieldValue.serverTimestamp()
+      });
+    });
+    await batch.commit();
+  }
+
+  await instRef.update({
+    profesorId: null,
+    profesorNombre: null,
+    profesorSiglas: null,
+    anonymizedByTeacher: true,
+    anonymizedAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp()
+  });
+
+  return { anonymized: true, commentsDeleted, responsesAnonymized: respSnap.size };
+}
+
+async function applyTeacherCloseAnonymizationIfEnabled(instRef, instData) {
+  const profUid = instData?.profesorId;
+  if (!profUid || instData?.anonymizedByTeacher) {
+    return { anonymized: false, commentsDeleted: 0, responsesAnonymized: 0 };
+  }
+  const prefSnap = await db.collection('encuesta_privacidad_docente').doc(profUid).get();
+  const level = normalizeTeacherVisibilityLevel(prefSnap.exists ? prefSnap.data()?.visibilityLevel : null);
+  if (level !== 'anon_close') {
+    return { anonymized: false, commentsDeleted: 0, responsesAnonymized: 0 };
+  }
+  return anonymizeSingleClosedInstance(instRef);
+}
+
+function stripNominalFieldsFromHistoricalRecord(rec = {}) {
+  const out = { ...rec };
+  delete out.profesorNombre;
+  delete out.profesorEmail;
+  delete out.profesorUid;
+  delete out.profesorSiglas;
+  return out;
+}
+
+function serializeFirestoreValue(val) {
+  if (val === null || val === undefined) return val;
+  if (typeof val?.toDate === 'function') {
+    return val.toDate().toISOString();
+  }
+  if (Array.isArray(val)) {
+    return val.map(serializeFirestoreValue);
+  }
+  if (typeof val === 'object') {
+    const out = {};
+    Object.entries(val).forEach(([k, v]) => {
+      out[k] = serializeFirestoreValue(v);
+    });
+    return out;
+  }
+  return val;
+}
+
+async function loadHistoricalSourceForDepartment(iesId, departamento) {
+  const cleanDept = String(departamento || '').trim();
+  const storage = getCloudRosterStorage();
+  const relPath = buildTeacherHistoryPath(iesId, cleanDept || 'general');
+
+  try {
+    const res = await storage.readEncryptedJson(relPath);
+    if (res?.exists && Array.isArray(res.data?.records)) {
+      return {
+        records: res.data.records,
+        storageSource: 'cloud_educamadrid',
+        relPath,
+        updatedAt: res.data.updatedAt || null
+      };
+    }
+  } catch (err) {
+    console.warn('No se pudo leer histórico cifrado de Cloud EducaMadrid (se usa fallback):', err?.message || err);
+  }
+
+  // Fallback transparente a Firestore mientras no se haya ejecutado la migración a Cloud EducaMadrid
+  const q = cleanDept
+    ? db
+        .collection('encuesta_historicos')
+        .where('iesId', '==', iesId)
+        .where('departamento', '==', cleanDept)
+    : db.collection('encuesta_historicos').where('iesId', '==', iesId);
+
+  const snap = await q.get();
+  const records = snap.docs.map((d) => serializeFirestoreValue({ id: d.id, ...d.data() }));
+  return {
+    records,
+    storageSource: 'firestore_legacy',
+    relPath,
+    updatedAt: null
+  };
+}
+
+/**
+ * Devuelve la configuración de privacidad docente del usuario autenticado.
+ */
+export const getMySurveyPrivacySettings = onCall(async (request) => {
+  const caller = await getCallerProfile(request);
+  const prefSnap = await db.collection('encuesta_privacidad_docente').doc(caller.uid).get();
+  const data = prefSnap.exists ? prefSnap.data() : {};
+  const visibilityLevel = normalizeTeacherVisibilityLevel(data.visibilityLevel);
+  const ackVersion = data.privacyNoticeAckVersion || '';
+
+  return {
+    visibilityLevel,
+    privacyNoticeVersion: PRIVACY_NOTICE_VERSION,
+    privacyNoticeAckVersion: ackVersion,
+    hasAcknowledgedNotice: ackVersion === PRIVACY_NOTICE_VERSION,
+    updatedAt: data.updatedAt ? serializeFirestoreValue(data.updatedAt) : null
+  };
+});
+
+/**
+ * Actualiza la preferencia de visibilidad docente y/o registra el acuse del aviso de privacidad.
+ * Si se indica anonymizeClosedNow=true con nivel 'anon_close', anonimiza al instante las instancias
+ * ya cerradas del propio docente en el curso indicado (o en todos los cursos cerrados).
+ */
+export const updateMySurveyPrivacySettings = onCall(async (request) => {
+  const caller = await getCallerProfile(request);
+  const {
+    visibilityLevel,
+    acknowledgeNotice = false,
+    anonymizeClosedNow = false,
+    cursoAcademicoId = ''
+  } = request.data || {};
+
+  const prefRef = db.collection('encuesta_privacidad_docente').doc(caller.uid);
+  const patch = {
+    uid: caller.uid,
+    email: String(caller.data?.email || request.auth.token?.email || '').trim().toLowerCase(),
+    updatedAt: FieldValue.serverTimestamp()
+  };
+
+  let nextLevel = null;
+  if (visibilityLevel !== undefined) {
+    if (!TEACHER_VISIBILITY_LEVELS.has(String(visibilityLevel))) {
+      throw new HttpsError('invalid-argument', 'Nivel de visibilidad no válido.');
+    }
+    nextLevel = String(visibilityLevel);
+    patch.visibilityLevel = nextLevel;
+  }
+
+  if (acknowledgeNotice) {
+    patch.privacyNoticeAckVersion = PRIVACY_NOTICE_VERSION;
+    patch.privacyNoticeAckAt = FieldValue.serverTimestamp();
+  }
+
+  await prefRef.set(patch, { merge: true });
+
+  let anonymizedInstances = 0;
+  let anonymizedComments = 0;
+  if (nextLevel === 'anon_close' && anonymizeClosedNow) {
+    let instQuery = db
+      .collection('encuesta_instancias')
+      .where('profesorId', '==', caller.uid)
+      .where('estado', '==', 'cerrada');
+    if (cursoAcademicoId && typeof cursoAcademicoId === 'string') {
+      instQuery = instQuery.where('cursoAcademicoId', '==', cursoAcademicoId);
+    }
+    const closedSnap = await instQuery.get();
+    for (const d of closedSnap.docs) {
+      if (d.data()?.anonymizedByTeacher) continue;
+      const res = await anonymizeSingleClosedInstance(d.ref);
+      if (res.anonymized) {
+        anonymizedInstances += 1;
+        anonymizedComments += res.commentsDeleted;
+      }
+    }
+  }
+
+  const fresh = await prefRef.get();
+  const freshData = fresh.data() || {};
+
+  return {
+    ok: true,
+    visibilityLevel: normalizeTeacherVisibilityLevel(freshData.visibilityLevel),
+    privacyNoticeVersion: PRIVACY_NOTICE_VERSION,
+    privacyNoticeAckVersion: freshData.privacyNoticeAckVersion || '',
+    hasAcknowledgedNotice: freshData.privacyNoticeAckVersion === PRIVACY_NOTICE_VERSION,
+    anonymizedInstances,
+    anonymizedComments
+  };
+});
+
+/**
+ * Devuelve para Jefatura/Dirección el mapa de qué docentes del centro/departamento han autorizado
+ * compartir sus resultados nominales con el rol consultante.
+ */
+export const getDepartmentTeacherVisibilityMap = onCall(async (request) => {
+  const caller = await getCallerProfile(request);
+  const { iesId, departamento = '', viewerRole = 'jefe_departamento' } = request.data || {};
+  if (!iesId || typeof iesId !== 'string') {
+    throw new HttpsError('invalid-argument', 'Falta el identificador del centro (iesId).');
+  }
+
+  const effectiveRole = ['jefe_departamento', 'jefe_estudios', 'superadmin'].includes(viewerRole)
+    ? viewerRole
+    : 'jefe_departamento';
+
+  if (!isManagerForScope(caller.activeRoles, iesId, departamento)) {
+    throw new HttpsError('permission-denied', 'No tienes permisos de gestión en este ámbito.');
+  }
+
+  const [staffSnap, prefsSnap] = await Promise.all([
+    db.collection('usuarios').where('iesIds', 'array-contains', iesId).get(),
+    db.collection('encuesta_privacidad_docente').get()
+  ]);
+
+  const prefByUid = new Map();
+  prefsSnap.docs.forEach((d) => {
+    prefByUid.set(d.id, normalizeTeacherVisibilityLevel(d.data()?.visibilityLevel));
+  });
+
+  const visibilityByUid = {};
+  let totalInScope = 0;
+  let sharedCount = 0;
+  let privateCount = 0;
+
+  staffSnap.docs.forEach((d) => {
+    const u = d.data() || {};
+    const rolesInIes = (Array.isArray(u.roles) ? u.roles : []).filter(
+      (r) => r && r.iesId === iesId && r.estado === 'activo'
+    );
+    if (rolesInIes.length === 0) return;
+    if (departamento) {
+      const sameDept = rolesInIes.some(
+        (r) => String(r.departamento || '').trim().toLowerCase() === String(departamento).trim().toLowerCase()
+      );
+      if (!sameDept) return;
+    }
+
+    const level = prefByUid.get(d.id) || DEFAULT_TEACHER_VISIBILITY;
+    const allowed = canViewerRoleSeeTeacherNominal(effectiveRole, level);
+    visibilityByUid[d.id] = { allowed, level };
+    totalInScope += 1;
+    if (allowed) sharedCount += 1;
+    else privateCount += 1;
+  });
+
+  return {
+    viewerRole: effectiveRole,
+    visibilityByUid,
+    summary: {
+      totalInScope,
+      sharedCount,
+      privateCount
+    }
+  };
+});
+
+/**
+ * Devuelve al profesor autenticado el 100 % de SUS propios registros históricos
+ * leyendo desde Cloud EducaMadrid cifrado (con fallback transparente a Firestore si aún no se migró).
+ */
+export const getMyHistoricalSurveys = onCall({ secrets: ROSTER_SECRETS }, async (request) => {
+  const caller = await getCallerProfile(request);
+  const { iesId = '', departamento = '' } = request.data || {};
+  const myEmail = String(caller.data?.email || request.auth.token?.email || '').trim().toLowerCase();
+
+  // Deducir pares (iesId, departamento) del perfil del profesor si no se pasaron explícitos
+  const scopes = new Map();
+  if (iesId) {
+    const deptFromRoles =
+      departamento ||
+      caller.activeRoles.find((r) => r.iesId === iesId && r.departamento)?.departamento ||
+      '';
+    scopes.set(`${iesId}__${deptFromRoles}`, { iesId, departamento: deptFromRoles });
+  } else {
+    caller.activeRoles.forEach((r) => {
+      if (r.iesId) {
+        const key = `${r.iesId}__${r.departamento || ''}`;
+        scopes.set(key, { iesId: r.iesId, departamento: r.departamento || '' });
+      }
+    });
+  }
+
+  const matchedMap = new Map();
+  let storageSource = 'firestore_legacy';
+
+  for (const sc of scopes.values()) {
+    const loaded = await loadHistoricalSourceForDepartment(sc.iesId, sc.departamento);
+    if (loaded.storageSource === 'cloud_educamadrid') {
+      storageSource = 'cloud_educamadrid';
+    }
+    loaded.records.forEach((rec) => {
+      const recEmail = String(rec.profesorEmail || '').trim().toLowerCase();
+      const isMine =
+        (rec.profesorUid && rec.profesorUid === caller.uid) ||
+        (myEmail && recEmail && recEmail === myEmail);
+      if (isMine) {
+        matchedMap.set(rec.id || `${rec.cursoAcademicoLabel}_${rec.grupoNombre}_${rec.asignaturaSigla}`, rec);
+      }
+    });
+  }
+
+  return {
+    records: Array.from(matchedMap.values()),
+    storageSource
+  };
+});
+
+/**
+ * Devuelve el histórico departamental filtrado estrictamente en servidor según RGPD:
+ * - aggregatedRecords: 100 % sin identidades docentes (para Departamento, Ciclos y Módulos).
+ * - sharedTeacherRecords: únicamente docentes ACTIVOS cuya visibilidad autoriza al rol que consulta.
+ *   Los ex-docentes y los docentes en modo "Solo yo" nunca salen con nombre/correo.
+ */
+export const getDepartmentHistoricalSurveys = onCall({ secrets: ROSTER_SECRETS }, async (request) => {
+  const caller = await getCallerProfile(request);
+  const { iesId, departamento = '', viewerRole = 'jefe_departamento' } = request.data || {};
+  if (!iesId || typeof iesId !== 'string') {
+    throw new HttpsError('invalid-argument', 'Falta el identificador del centro (iesId).');
+  }
+
+  const effectiveRole = ['jefe_departamento', 'jefe_estudios', 'superadmin'].includes(viewerRole)
+    ? viewerRole
+    : 'jefe_departamento';
+
+  if (!isManagerForScope(caller.activeRoles, iesId, departamento)) {
+    throw new HttpsError('permission-denied', 'No tienes permisos de gestión para consultar este histórico.');
+  }
+
+  const [loaded, staffSnap, prefsSnap] = await Promise.all([
+    loadHistoricalSourceForDepartment(iesId, departamento),
+    db.collection('usuarios').where('iesIds', 'array-contains', iesId).get(),
+    db.collection('encuesta_privacidad_docente').get()
+  ]);
+
+  const activeUsersByUid = new Map();
+  const activeUsersByEmail = new Map();
+  staffSnap.docs.forEach((d) => {
+    const u = { id: d.id, ...d.data() };
+    const hasActiveInIes = (Array.isArray(u.roles) ? u.roles : []).some(
+      (r) => r && r.iesId === iesId && r.estado === 'activo'
+    );
+    if (!hasActiveInIes) return;
+    activeUsersByUid.set(d.id, u);
+    if (u.email) activeUsersByEmail.set(String(u.email).trim().toLowerCase(), u);
+  });
+
+  const prefByUid = new Map();
+  prefsSnap.docs.forEach((d) => {
+    prefByUid.set(d.id, normalizeTeacherVisibilityLevel(d.data()?.visibilityLevel));
+  });
+
+  const aggregatedRecords = [];
+  const sharedTeacherRecords = [];
+  const activeSharedUids = new Set();
+  const activeHiddenUids = new Set();
+  const exTeacherKeys = new Set();
+
+  loaded.records.forEach((rec) => {
+    // 1. Siempre suma a los agregados anónimos de Departamento, Ciclos y Módulos
+    aggregatedRecords.push(stripNominalFieldsFromHistoricalRecord(rec));
+
+    // 2. Para la vista nominal Por Profesor: solo docentes ACTIVOS que hayan dado permiso al rol actual
+    const recEmail = String(rec.profesorEmail || '').trim().toLowerCase();
+    const matchedUser =
+      (rec.profesorUid && activeUsersByUid.get(rec.profesorUid)) ||
+      (recEmail && activeUsersByEmail.get(recEmail)) ||
+      null;
+
+    if (!matchedUser) {
+      const exKey = recEmail || String(rec.profesorNombre || '').trim().toLowerCase();
+      if (exKey) exTeacherKeys.add(exKey);
+      return;
+    }
+
+    const level = prefByUid.get(matchedUser.id) || DEFAULT_TEACHER_VISIBILITY;
+    if (canViewerRoleSeeTeacherNominal(effectiveRole, level)) {
+      activeSharedUids.add(matchedUser.id);
+      sharedTeacherRecords.push({
+        ...rec,
+        profesorUid: matchedUser.id,
+        profesorEmail: matchedUser.email ? String(matchedUser.email).trim().toLowerCase() : recEmail || null
+      });
+    } else {
+      activeHiddenUids.add(matchedUser.id);
+    }
+  });
+
+  return {
+    storageSource: loaded.storageSource,
+    updatedAt: loaded.updatedAt,
+    aggregatedRecords,
+    sharedTeacherRecords,
+    privacySummary: {
+      viewerRole: effectiveRole,
+      totalRecords: loaded.records.length,
+      sharedActiveTeachersCount: activeSharedUids.size,
+      hiddenActiveTeachersCount: activeHiddenUids.size,
+      anonymizedExTeachersCount: exTeacherKeys.size
+    }
+  };
+});
+
+/**
+ * Migra los registros históricos de Firestore (`encuesta_historicos`) al archivo cifrado
+ * AES-256-GCM en Cloud EducaMadrid (`historico_docentes/<iesId>/<dept>.enc.json`),
+ * verifica la lectura/descifrado íntegro, asegura agregados anónimos en `encuesta_historicos_modulos`,
+ * y opcionalmente purga los registros nominales de `encuesta_historicos` en Firestore.
+ */
+export const migrateHistoricalSurveysToCloudEduca = onCall({ secrets: ROSTER_SECRETS }, async (request) => {
+  const caller = await getCallerProfile(request);
+  const { iesId, departamento = '', purgeFirestoreAfterBackup = false } = request.data || {};
+  if (!iesId || typeof iesId !== 'string') {
+    throw new HttpsError('invalid-argument', 'Falta el identificador del centro (iesId).');
+  }
+  if (!isManagerForScope(caller.activeRoles, iesId, departamento)) {
+    throw new HttpsError('permission-denied', 'Solo Jefatura de Departamento o Dirección puede ejecutar esta migración.');
+  }
+
+  const cleanDept = String(departamento || '').trim();
+  const q = cleanDept
+    ? db
+        .collection('encuesta_historicos')
+        .where('iesId', '==', iesId)
+        .where('departamento', '==', cleanDept)
+    : db.collection('encuesta_historicos').where('iesId', '==', iesId);
+
+  const snap = await q.get();
+  if (snap.empty) {
+    throw new HttpsError('failed-precondition', 'No hay registros históricos pendientes en Firestore para migrar.');
+  }
+
+  const records = snap.docs.map((d) => serializeFirestoreValue({ id: d.id, ...d.data() }));
+  const storage = getCloudRosterStorage();
+  const relPath = buildTeacherHistoryPath(iesId, cleanDept || 'general');
+
+  // Combinar con un posible archivo ya existente en Cloud EducaMadrid para no perder registros previos
+  let existingRecords = [];
+  const existingRes = await storage.readEncryptedJson(relPath);
+  if (existingRes?.exists && Array.isArray(existingRes.data?.records)) {
+    existingRecords = existingRes.data.records;
+  }
+
+  const mergedMap = new Map();
+  existingRecords.forEach((r) => {
+    if (r?.id) mergedMap.set(r.id, r);
+  });
+  records.forEach((r) => {
+    if (r?.id) mergedMap.set(r.id, r);
+  });
+  const mergedRecords = Array.from(mergedMap.values());
+
+  const payload = {
+    schemaVersion: 1,
+    iesId,
+    departamento: cleanDept || 'general',
+    updatedAt: new Date().toISOString(),
+    updatedBy: caller.uid,
+    recordsCount: mergedRecords.length,
+    records: mergedRecords
+  };
+
+  await storage.writeEncryptedJson(relPath, payload);
+
+  // Verificación obligatoria de integridad antes de plantear cualquier purga en Firestore
+  const verifyRes = await storage.readEncryptedJson(relPath);
+  if (!verifyRes?.exists || !Array.isArray(verifyRes.data?.records) || verifyRes.data.records.length !== mergedRecords.length) {
+    throw new HttpsError('internal', 'La verificación de lectura en Cloud EducaMadrid falló; no se ha borrado ningún dato de Firestore.');
+  }
+
+  // Asegurar que la colección anónima encuesta_historicos_modulos esté poblada (sin datos nominales)
+  for (let i = 0; i < snap.docs.length; i += 400) {
+    const batch = db.batch();
+    snap.docs.slice(i, i + 400).forEach((d) => {
+      const anonDoc = stripNominalFieldsFromHistoricalRecord(d.data());
+      batch.set(
+        db.collection('encuesta_historicos_modulos').doc(d.id),
+        {
+          ...anonDoc,
+          anonymizedSource: true,
+          updatedAt: FieldValue.serverTimestamp()
+        },
+        { merge: true }
+      );
+    });
+    await batch.commit();
+  }
+
+  let firestoreDocsPurged = 0;
+  if (purgeFirestoreAfterBackup) {
+    for (let i = 0; i < snap.docs.length; i += 400) {
+      const batch = db.batch();
+      snap.docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+      firestoreDocsPurged += snap.docs.slice(i, i + 400).length;
+    }
+  }
+
+  return {
+    ok: true,
+    relPath,
+    migratedCount: records.length,
+    totalInCloudEduca: mergedRecords.length,
+    firestoreDocsPurged
   };
 });

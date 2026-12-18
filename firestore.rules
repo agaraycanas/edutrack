@@ -85,6 +85,114 @@ service cloud.firestore {
     }
 
     // =========================================================
+    // ÁMBITO DE RESPONSABLES POR CENTRO (iesId) Y DEPARTAMENTO
+    // =========================================================
+
+    function isManagerRoleForDocAt(roles, idx, docData) {
+      return roles.size() > idx
+        && roles[idx] is map
+        && roles[idx].get('estado', '') == 'activo'
+        && (
+          roles[idx].get('rol', '') == 'superadmin'
+          || (
+            roles[idx].get('iesId', '') != ''
+            && 'iesId' in docData
+            && docData.iesId == roles[idx].get('iesId', '')
+            && (
+              roles[idx].get('rol', '') == 'jefe_estudios'
+              || (
+                roles[idx].get('rol', '') == 'jefe_departamento'
+                && (
+                  (
+                    roles[idx].get('departamento', '') != ''
+                    && 'departamento' in docData
+                    && docData.departamento == roles[idx].get('departamento', '')
+                  )
+                  || !('departamento' in docData)
+                  || docData.departamento == ''
+                )
+              )
+            )
+          )
+        );
+    }
+
+    function hasManagerRoleForDoc(roles, docData) {
+      return isManagerRoleForDocAt(roles, 0, docData)
+        || isManagerRoleForDocAt(roles, 1, docData)
+        || isManagerRoleForDocAt(roles, 2, docData)
+        || isManagerRoleForDocAt(roles, 3, docData)
+        || isManagerRoleForDocAt(roles, 4, docData)
+        || isManagerRoleForDocAt(roles, 5, docData)
+        || isManagerRoleForDocAt(roles, 6, docData)
+        || isManagerRoleForDocAt(roles, 7, docData);
+    }
+
+    function isManagerForDocImpl(docData) {
+      let uDoc = get(/databases/$(database)/documents/usuarios/$(request.auth.uid));
+      return uDoc != null
+        && uDoc.data != null
+        && uDoc.data.get('roles', []) is list
+        && hasManagerRoleForDoc(uDoc.data.roles, docData);
+    }
+
+    function isManagerForDoc(docData) {
+      return isSignedIn() && isManagerForDocImpl(docData);
+    }
+
+    function isManagerForDocUpdateImpl(oldData, newData) {
+      let uDoc = get(/databases/$(database)/documents/usuarios/$(request.auth.uid));
+      return uDoc != null
+        && uDoc.data != null
+        && uDoc.data.get('roles', []) is list
+        && hasManagerRoleForDoc(uDoc.data.roles, oldData)
+        && hasManagerRoleForDoc(uDoc.data.roles, newData);
+    }
+
+    function isManagerForDocUpdate(oldData, newData) {
+      return isSignedIn() && isManagerForDocUpdateImpl(oldData, newData);
+    }
+
+    function canReadSurveyResponseImpl() {
+      let uDoc = get(/databases/$(database)/documents/usuarios/$(request.auth.uid));
+      return uDoc != null
+        && uDoc.data != null
+        && uDoc.data.get('roles', []) is list
+        && (
+          (
+            hasRoleInList(uDoc.data.roles, ['profesor', 'jefe_departamento', 'jefe_estudios', 'superadmin'])
+            && resource.data.profesorId == request.auth.uid
+          )
+          || hasManagerRoleForDoc(uDoc.data.roles, resource.data)
+        );
+    }
+
+    function canReadSurveyResponse() {
+      return isSignedIn() && canReadSurveyResponseImpl();
+    }
+
+    function canReadSurveyHistoryImpl() {
+      let uDoc = get(/databases/$(database)/documents/usuarios/$(request.auth.uid));
+      return uDoc != null
+        && uDoc.data != null
+        && uDoc.data.get('roles', []) is list
+        && (
+          (
+            hasRoleInList(uDoc.data.roles, ['profesor', 'jefe_departamento', 'jefe_estudios', 'superadmin'])
+            && (
+              resource.data.profesorUid == request.auth.uid
+              || (authEmail() != '' && resource.data.profesorEmail == authEmail())
+            )
+          )
+          || hasManagerRoleForDoc(uDoc.data.roles, resource.data)
+        );
+    }
+
+    function canReadSurveyHistory() {
+      return isSignedIn() && canReadSurveyHistoryImpl();
+    }
+
+    // =========================================================
     // USUARIOS Y SOLICITUDES DE ACCESO
     // =========================================================
 
@@ -255,12 +363,16 @@ service cloud.firestore {
 
     match /encuesta_campanas/{campanaId} {
       allow read: if isStaff();
-      allow write: if isManager();
+      allow create: if isManagerForDoc(request.resource.data);
+      allow update: if isManagerForDocUpdate(resource.data, request.resource.data);
+      allow delete: if isManagerForDoc(resource.data);
     }
 
     match /encuesta_instancias/{instanciaId} {
       allow read: if isStaff();
-      allow create, update, delete: if isManager();
+      allow create: if isManagerForDoc(request.resource.data);
+      allow update: if isManagerForDocUpdate(resource.data, request.resource.data);
+      allow delete: if isManagerForDoc(resource.data);
     }
 
     // Colecciones exclusivas de servidor (Cloud Functions Admin SDK): denegación total desde cliente
@@ -290,33 +402,43 @@ service cloud.firestore {
     }
 
     match /encuesta_respuestas/{respuestaId} {
-      // Lectura solo por el profesor evaluado o responsables; creación/modificación/borrado solo vía Cloud Functions
-      allow read: if isStaff() && (resource.data.profesorId == request.auth.uid || isManager());
+      // Lectura solo por el profesor evaluado o responsables de su centro/departamento;
+      // creación/modificación/borrado exclusivamente vía Cloud Functions Admin SDK.
+      allow read: if canReadSurveyResponse();
       allow create, update, delete: if false;
     }
 
     match /encuesta_comentarios_privados/{commentId} {
-      // Comentarios abiertos privados: solo lectura por el profesor evaluado o responsables; escrituras solo vía Cloud Functions
-      allow read: if isStaff() && (resource.data.profesorId == request.auth.uid || isManager());
+      // Comentarios abiertos privados: lectura EXCLUSIVAMENTE por el propio profesor evaluado
+      // (ni Jefe de Departamento, ni Jefe de Estudios ni Superadmin pueden leerlos).
+      // Escrituras exclusivamente vía Cloud Functions Admin SDK.
+      allow read: if isStaff() && resource.data.profesorId == request.auth.uid;
       allow create, update, delete: if false;
     }
 
+    // Preferencias y custodia de privacidad docente: gestionada 100 % vía Cloud Functions Admin SDK
+    match /encuesta_privacidad_docente/{userId} {
+      allow read, write: if false;
+    }
+
     match /encuesta_historicos/{docId} {
-      // Lectura por responsables o por el propio profesor evaluado (enlazado por UID o correo oficial @educa.madrid.org).
-      // Escritura y vinculación solo por responsables (Jefe de Departamento / Estudios / Superadmin).
-      allow read: if isStaff() && (
-        isManager()
-        || resource.data.profesorUid == request.auth.uid
-        || resource.data.profesorEmail == authEmail()
-      );
-      allow create, update, delete: if isManager();
+      // Lectura por responsables de su centro/departamento o por el propio profesor evaluado
+      // (enlazado por UID o correo oficial @educa.madrid.org).
+      // Escritura y vinculación solo por responsables de su centro/departamento.
+      allow read: if canReadSurveyHistory();
+      allow create: if isManagerForDoc(request.resource.data);
+      allow update: if isManagerForDocUpdate(resource.data, request.resource.data);
+      allow delete: if isManagerForDoc(resource.data);
     }
 
     match /encuesta_historicos_modulos/{docId} {
       // Datos históricos agregados por módulo/grupo estrictamente ANONIMIZADOS (sin nombre, correo ni UID de profesor).
-      // Lectura permitida al personal docente para comparar la evolución de sus módulos; escritura solo responsables.
+      // Lectura permitida al personal docente para comparar la evolución de sus módulos;
+      // escritura solo por responsables de su centro/departamento.
       allow read: if isStaff();
-      allow create, update, delete: if isManager();
+      allow create: if isManagerForDoc(request.resource.data);
+      allow update: if isManagerForDocUpdate(resource.data, request.resource.data);
+      allow delete: if isManagerForDoc(resource.data);
     }
 
     // Palabras de paso de alta docente por departamento (hasheadas): solo Cloud Functions
