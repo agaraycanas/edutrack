@@ -1,11 +1,14 @@
 import {
   DEFAULT_SURVEY_TEMPLATE,
   getAllClosedQuestions,
-  getProfessorQuestionIds,
-  getQuestionWeight
+  getProfessorQuestionIds
 } from '../config/surveysConfig';
 import { normalizePersonName } from './nameUtils';
-import { getProfessorSiglas, parseGrupoInfo } from './surveyMetrics';
+import {
+  applyParticipationShrinkageByRatio,
+  getProfessorSiglas,
+  parseGrupoInfo
+} from './surveyMetrics';
 
 const SIGLA_EQUIVALENTS = {
   PR: 'PROG',
@@ -58,12 +61,13 @@ const weightedMean = (pairs = []) => {
 };
 
 /**
- * Calcula NOTA y Nota PR de un registro histórico (o vivo), aplicando pesos 1/2/3 si weightItems=true.
+ * Calcula NOTA y Nota PR estándar (mismo peso en todos los ítems y media anual) de un registro
+ * histórico, aplicando opcionalmente el sesgo de participación (Media Bayesiana hacia 5,0).
  */
 export const computeRecordScores = (
   rec,
   template = DEFAULT_SURVEY_TEMPLATE,
-  weightItems = false
+  { adjustParticipation = false } = {}
 ) => {
   const closedQuestions = getAllClosedQuestions(template);
   const profIds = new Set(getProfessorQuestionIds(template));
@@ -73,32 +77,37 @@ export const computeRecordScores = (
     (q) => itemScores[q.id] !== null && itemScores[q.id] !== undefined && !Number.isNaN(itemScores[q.id])
   );
 
-  if (!hasItems) {
-    return {
-      nota: rec?.nota ?? null,
-      notaPr: rec?.notaPr ?? null
-    };
+  let rawNota = rec?.nota ?? null;
+  let rawNotaPr = rec?.notaPr ?? null;
+
+  if (hasItems) {
+    const computedNota = weightedMean(
+      closedQuestions.map((q) => ({
+        value: itemScores[q.id],
+        weight: 1
+      }))
+    );
+
+    const computedNotaPr = weightedMean(
+      closedQuestions
+        .filter((q) => profIds.has(q.id))
+        .map((q) => ({
+          value: itemScores[q.id],
+          weight: 1
+        }))
+    );
+
+    rawNota = computedNota !== null ? computedNota : rawNota;
+    rawNotaPr = computedNotaPr !== null ? computedNotaPr : rawNotaPr;
   }
 
-  const computedNota = weightedMean(
-    closedQuestions.map((q) => ({
-      value: itemScores[q.id],
-      weight: weightItems ? getQuestionWeight(q) : 1
-    }))
-  );
-
-  const computedNotaPr = weightedMean(
-    closedQuestions
-      .filter((q) => profIds.has(q.id))
-      .map((q) => ({
-        value: itemScores[q.id],
-        weight: weightItems ? getQuestionWeight(q) : 1
-      }))
-  );
+  if (!adjustParticipation) {
+    return { nota: rawNota, notaPr: rawNotaPr };
+  }
 
   return {
-    nota: computedNota !== null ? computedNota : (rec?.nota ?? null),
-    notaPr: computedNotaPr !== null ? computedNotaPr : (rec?.notaPr ?? null)
+    nota: applyParticipationShrinkageByRatio(rawNota, rec?.participacion),
+    notaPr: applyParticipationShrinkageByRatio(rawNotaPr, rec?.participacion)
   };
 };
 
@@ -112,7 +121,7 @@ export const buildHistoricalAnalytics = ({
   usersByUid = {},
   usersByEmail = {},
   template = DEFAULT_SURVEY_TEMPLATE,
-  weightItems = false
+  adjustParticipation = false
 }) => {
   const allRecords = [];
   const existingYears = new Set();
@@ -121,7 +130,7 @@ export const buildHistoricalAnalytics = ({
     const curso = String(rec.cursoAcademicoLabel || '').trim();
     if (!curso) return;
     existingYears.add(curso);
-    const { nota, notaPr } = computeRecordScores(rec, template, weightItems);
+    const { nota, notaPr } = computeRecordScores(rec, template, { adjustParticipation });
     const cleanEmail = rec.profesorEmail ? String(rec.profesorEmail).trim().toLowerCase() : null;
     const matchedUser =
       (rec.profesorUid && usersByUid[rec.profesorUid]) ||

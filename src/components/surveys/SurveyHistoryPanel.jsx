@@ -198,7 +198,7 @@ export default function SurveyHistoryPanel({
   liveAnalytics = null,
   usersList = [],
   template,
-  weightItems = false,
+  adjustParticipation = false,
   onLinkedUpdated,
   showToast
 }) {
@@ -252,9 +252,9 @@ export default function SurveyHistoryPanel({
         usersByUid,
         usersByEmail,
         template,
-        weightItems
+        adjustParticipation
       }),
-    [historicalRecords, liveYearLabel, liveAnalytics, usersByUid, usersByEmail, template, weightItems]
+    [historicalRecords, liveYearLabel, liveAnalytics, usersByUid, usersByEmail, template, adjustParticipation]
   );
 
   // --- Lógica Profesores ---
@@ -458,9 +458,9 @@ export default function SurveyHistoryPanel({
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
           <span className="badge">{hist.years.length} cursos ({shortYearLabel(hist.years[0])} → {shortYearLabel(hist.years[hist.years.length - 1])})</span>
           <span className="badge">{hist.totalRecords} registros</span>
-          {weightItems && (
-            <span className="badge" style={{ color: '#c7d2fe', borderColor: 'rgba(99, 102, 241, 0.35)' }}>
-              Pesos 1-3 aplicados
+          {adjustParticipation && (
+            <span className="badge" style={{ color: '#6ee7b7', borderColor: 'rgba(16, 185, 129, 0.35)' }}>
+              Ajuste Part. aplicado
             </span>
           )}
         </div>

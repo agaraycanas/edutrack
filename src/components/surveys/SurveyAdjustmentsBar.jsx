@@ -36,9 +36,11 @@ const TOGGLE_ITEMS = [
 export default function SurveyAdjustmentsBar({
   adjustments,
   onChange,
-  campaignsCount = 1
+  campaignsCount = 1,
+  disabledKeys = []
 }) {
   const toggleKey = (key) => {
+    if (disabledKeys.includes(key)) return;
     onChange((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
@@ -72,17 +74,21 @@ export default function SurveyAdjustmentsBar({
       </span>
 
       {TOGGLE_ITEMS.map((item) => {
-        const checked = !!adjustments?.[item.key];
+        const isDisabled = disabledKeys.includes(item.key);
+        const checked = isDisabled ? false : !!adjustments?.[item.key];
         const isCampaignItem = item.key === 'weightCampaigns';
+        const disabledHint = isDisabled
+          ? ' (no aplicable en Histórico: se usan medias anuales con peso estándar)'
+          : '';
         const singleCampaignHint =
-          isCampaignItem && campaignsCount <= 1
+          !isDisabled && isCampaignItem && campaignsCount <= 1
             ? ' (activo cuando haya 2 o más convocatorias)'
             : '';
 
         return (
           <label
             key={item.key}
-            title={`${item.tooltip}${singleCampaignHint}`}
+            title={`${item.tooltip}${disabledHint || singleCampaignHint}`}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -91,25 +97,26 @@ export default function SurveyAdjustmentsBar({
               borderRadius: '7px',
               fontSize: '0.74rem',
               fontWeight: checked ? '700' : '600',
-              cursor: 'pointer',
+              cursor: isDisabled ? 'not-allowed' : 'pointer',
               userSelect: 'none',
               background: checked ? item.activeBg : 'rgba(255, 255, 255, 0.02)',
               border: `1px solid ${checked ? item.activeBorder : 'rgba(255, 255, 255, 0.08)'}`,
               color: checked ? item.activeColor : 'var(--text-secondary)',
-              opacity: isCampaignItem && campaignsCount <= 1 && !checked ? 0.65 : 1,
+              opacity: isDisabled ? 0.42 : isCampaignItem && campaignsCount <= 1 && !checked ? 0.65 : 1,
               transition: 'all 0.15s ease'
             }}
           >
             <input
               type="checkbox"
               checked={checked}
+              disabled={isDisabled}
               onChange={() => toggleKey(item.key)}
               style={{
                 margin: 0,
                 width: '13px',
                 height: '13px',
                 accentColor: item.activeColor,
-                cursor: 'pointer'
+                cursor: isDisabled ? 'not-allowed' : 'pointer'
               }}
             />
             <span>{item.label}</span>

@@ -408,6 +408,24 @@ export default function DepartmentSurveys() {
     [campaigns, instances, responses, activeTemplate, adjustments]
   );
 
+  // En Histórico la comparativa entre cursos mantiene peso estándar y media anual (solo aplica Part.)
+  const historyLiveAnalytics = useMemo(
+    () =>
+      buildDepartmentAnalytics({
+        campaigns,
+        instances,
+        responses,
+        template: activeTemplate,
+        enrolledCountByImparticion: {},
+        options: {
+          adjustParticipation: adjustments.adjustParticipation,
+          weightItems: false,
+          weightCampaigns: false
+        }
+      }),
+    [campaigns, instances, responses, activeTemplate, adjustments.adjustParticipation]
+  );
+
   const persistTemplateSections = async (updatedSections, successMsg = null) => {
     if (!activeTemplate?.id) return;
     setTemplates((prev) =>
@@ -1415,6 +1433,7 @@ export default function DepartmentSurveys() {
             adjustments={adjustments}
             onChange={setAdjustments}
             campaignsCount={campaigns.length}
+            disabledKeys={activeTab === 'historico' ? ['weightItems', 'weightCampaigns'] : []}
           />
         )}
       </div>
@@ -3082,10 +3101,10 @@ export default function DepartmentSurveys() {
         <SurveyHistoryPanel
           historicalRecords={historicalRecords}
           liveYearLabel={selectedYearObj?.nombre || ''}
-          liveAnalytics={analytics}
+          liveAnalytics={historyLiveAnalytics}
           usersList={Object.values(professorsMap)}
           template={activeTemplate}
-          weightItems={adjustments.weightItems}
+          adjustParticipation={adjustments.adjustParticipation}
           onLinkedUpdated={loadDepartmentSurveyData}
           showToast={showToast}
         />

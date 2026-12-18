@@ -58,6 +58,185 @@ const formatCountValue = (val) => {
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace('.', ',');
 };
 
+const buildProfessorStatsByImp = ({
+  assignments,
+  campaigns,
+  instances,
+  responses,
+  template,
+  closedQuestions,
+  rosterCountsByImp,
+  adjustments
+}) => {
+  const result = {};
+
+  assignments.forEach((assign) => {
+    const impInsts = instances.filter((i) => i.imparticionId === assign.id);
+    const perCampaign = {};
+    const rosterN = rosterCountsByImp[assign.id] || 0;
+
+    campaigns.forEach((camp, idx) => {
+      const inst = impInsts.find((i) => i.campanaId === camp.id);
+      const campResps = inst ? responses.filter((r) => r.instanciaId === inst.id) : [];
+      const totalAlu = inst?.totalAlumnosSnapshot > 0 ? inst.totalAlumnosSnapshot : rosterN;
+      const m = computeResponsesMetrics(campResps, template, totalAlu, {
+        adjustParticipation: adjustments.adjustParticipation,
+        weightItems: adjustments.weightItems
+      });
+
+      let prevM = null;
+      for (let j = idx - 1; j >= 0; j--) {
+        const prevCand = perCampaign[campaigns[j].id];
+        if (prevCand && prevCand.participantes > 0) {
+          prevM = prevCand;
+          break;
+        }
+      }
+
+      const itemTrends = {};
+      closedQuestions.forEach((q) => {
+        const cur = m.itemScores[q.id];
+        const prev = prevM?.itemScores?.[q.id];
+        itemTrends[q.id] = cur !== null && prev !== null && prev !== undefined ? cur - prev : null;
+      });
+
+      perCampaign[camp.id] = {
+        ...m,
+        instancia: inst || null,
+        notaTrend: m.nota !== null && prevM?.nota !== null && prevM?.nota !== undefined ? m.nota - prevM.nota : null,
+        notaPrTrend:
+          m.notaPr !== null && prevM?.notaPr !== null && prevM?.notaPr !== undefined
+            ? m.notaPr - prevM.notaPr
+            : null,
+        itemTrends
+      };
+    });
+
+    const withData = campaigns
+      .map((c) => perCampaign[c.id])
+      .filter((m) => m && m.participantes > 0);
+
+    const scaleMin = template.scaleMin ?? 1;
+    const scaleMax = template.scaleMax ?? 6;
+    const finalItemScores = {};
+    const finalItemDistributions = {};
+    closedQuestions.forEach((q) => {
+      let num = 0;
+      let den = 0;
+      withData.forEach((m, eIdx) => {
+        const v = m.itemScores[q.id];
+        if (v !== null && v !== undefined && !Number.isNaN(v)) {
+          const w = adjustments.weightCampaigns ? eIdx + 1 : 1;
+          num += v * w;
+          den += w;
+        }
+      });
+      finalItemScores[q.id] = den > 0 ? num / den : null;
+
+      const dist = {};
+      for (let s = scaleMin; s <= scaleMax; s++) {
+        dist[s] = withData.reduce(
+          (acc, m) => acc + Number(m.itemDistributions?.[q.id]?.[s] || 0),
+          0
+        );
+      }
+      finalItemDistributions[q.id] = dist;
+    });
+
+    let allNum = 0;
+    let allDen = 0;
+    closedQuestions.forEach((q) => {
+      const v = finalItemScores[q.id];
+      if (v !== null && v !== undefined) {
+        const w = adjustments.weightItems ? getQuestionWeight(q) : 1;
+        allNum += v * w;
+        allDen += w;
+      }
+    });
+    const finalNota = allDen > 0 ? allNum / allDen : null;
+
+    const profIds = new Set(
+      closedQuestions.filter((q) => q.isProfessorScore).map((q) => q.id)
+    );
+    let prNum = 0;
+    let prDen = 0;
+    closedQuestions
+      .filter((q) => profIds.has(q.id))
+      .forEach((q) => {
+        const v = finalItemScores[q.id];
+        if (v !== null && v !== undefined) {
+          const w = adjustments.weightItems ? getQuestionWeight(q) : 1;
+          prNum += v * w;
+          prDen += w;
+        }
+      });
+    const finalNotaPr = prDen > 0 ? prNum / prDen : null;
+
+    const partSource =
+      withData.length > 0
+        ? withData
+        : campaigns
+            .map((c) => perCampaign[c.id])
+            .filter((m) => m && m.totalAlumnos > 0);
+
+    const avgParticipantes =
+      partSource.length > 0
+        ? partSource.reduce((acc, m) => acc + m.participantes, 0) / partSource.length
+        : 0;
+    const avgTotalAlumnos =
+      partSource.length > 0
+        ? partSource.reduce((acc, m) => acc + m.totalAlumnos, 0) / partSource.length
+        : rosterN;
+
+    const partVals = partSource
+      .map((m) => m.participacion)
+      .filter((v) => v !== null && v !== undefined);
+    const finalPart =
+      partVals.length > 0
+        ? partVals.reduce((a, b) => a + b, 0) / partVals.length
+        : avgTotalAlumnos > 0
+        ? 0
+        : null;
+
+    let finalNotaTrend = null;
+    let finalNotaPrTrend = null;
+    const finalItemTrends = {};
+    if (withData.length >= 2) {
+      const latest = withData[withData.length - 1];
+      const prev = withData[withData.length - 2];
+      finalNotaTrend = latest.nota !== null && prev.nota !== null ? latest.nota - prev.nota : null;
+      finalNotaPrTrend =
+        latest.notaPr !== null && prev.notaPr !== null ? latest.notaPr - prev.notaPr : null;
+      closedQuestions.forEach((q) => {
+        const a = latest.itemScores[q.id];
+        const b = prev.itemScores[q.id];
+        finalItemTrends[q.id] = a !== null && b !== null ? a - b : null;
+      });
+    }
+
+    result[assign.id] = {
+      FINAL: {
+        participantes: withData.reduce((acc, m) => acc + m.participantes, 0),
+        avgParticipantes,
+        avgTotalAlumnos,
+        totalAlumnos: avgTotalAlumnos,
+        participacion: finalPart,
+        itemScores: finalItemScores,
+        itemDistributions: finalItemDistributions,
+        nota: finalNota,
+        notaPr: finalNotaPr,
+        notaTrend: finalNotaTrend,
+        notaPrTrend: finalNotaPrTrend,
+        itemTrends: finalItemTrends,
+        evalsCount: withData.length
+      },
+      perCampaign
+    };
+  });
+
+  return result;
+};
+
 const TrendBadge = ({ delta }) => {
   const info = formatDelta(delta);
   if (!info) return null;
@@ -305,179 +484,49 @@ export default function ProfessorSurveys() {
   }, [loadProfessorData]);
 
   // Calcular métricas por impartición y campaña + FINAL + tendencias
-  const moduleStatsByImp = useMemo(() => {
-    const result = {};
+  const moduleStatsByImp = useMemo(
+    () =>
+      buildProfessorStatsByImp({
+        assignments,
+        campaigns,
+        instances,
+        responses,
+        template,
+        closedQuestions,
+        rosterCountsByImp,
+        adjustments
+      }),
+    [assignments, campaigns, instances, responses, template, closedQuestions, rosterCountsByImp, adjustments]
+  );
 
-    assignments.forEach((assign) => {
-      const impInsts = instances.filter((i) => i.imparticionId === assign.id);
-      const perCampaign = {};
-
-      const rosterN = rosterCountsByImp[assign.id] || 0;
-
-      campaigns.forEach((camp, idx) => {
-        const inst = impInsts.find((i) => i.campanaId === camp.id);
-        const campResps = inst ? responses.filter((r) => r.instanciaId === inst.id) : [];
-        const totalAlu = inst?.totalAlumnosSnapshot > 0 ? inst.totalAlumnosSnapshot : rosterN;
-        const m = computeResponsesMetrics(campResps, template, totalAlu, {
-          adjustParticipation: adjustments.adjustParticipation,
-          weightItems: adjustments.weightItems
-        });
-
-        // Tendencia respecto a campaña anterior con datos
-        let prevM = null;
-        for (let j = idx - 1; j >= 0; j--) {
-          const prevCand = perCampaign[campaigns[j].id];
-          if (prevCand && prevCand.participantes > 0) {
-            prevM = prevCand;
-            break;
-          }
-        }
-
-        const itemTrends = {};
-        closedQuestions.forEach((q) => {
-          const cur = m.itemScores[q.id];
-          const prev = prevM?.itemScores?.[q.id];
-          itemTrends[q.id] = cur !== null && prev !== null && prev !== undefined ? cur - prev : null;
-        });
-
-        perCampaign[camp.id] = {
-          ...m,
-          instancia: inst || null,
-          notaTrend: m.nota !== null && prevM?.nota !== null && prevM?.nota !== undefined ? m.nota - prevM.nota : null,
-          notaPrTrend:
-            m.notaPr !== null && prevM?.notaPr !== null && prevM?.notaPr !== undefined
-              ? m.notaPr - prevM.notaPr
-              : null,
-          itemTrends
-        };
-      });
-
-      // Acumulado FINAL (media de las evaluaciones con datos)
-      const withData = campaigns
-        .map((c) => perCampaign[c.id])
-        .filter((m) => m && m.participantes > 0);
-
-      const scaleMin = template.scaleMin ?? 1;
-      const scaleMax = template.scaleMax ?? 6;
-      const finalItemScores = {};
-      const finalItemDistributions = {};
-      closedQuestions.forEach((q) => {
-        let num = 0;
-        let den = 0;
-        withData.forEach((m, eIdx) => {
-          const v = m.itemScores[q.id];
-          if (v !== null && v !== undefined && !Number.isNaN(v)) {
-            const w = adjustments.weightCampaigns ? eIdx + 1 : 1;
-            num += v * w;
-            den += w;
-          }
-        });
-        finalItemScores[q.id] = den > 0 ? num / den : null;
-
-        const dist = {};
-        for (let s = scaleMin; s <= scaleMax; s++) {
-          dist[s] = withData.reduce(
-            (acc, m) => acc + Number(m.itemDistributions?.[q.id]?.[s] || 0),
-            0
-          );
-        }
-        finalItemDistributions[q.id] = dist;
-      });
-
-      let allNum = 0;
-      let allDen = 0;
-      closedQuestions.forEach((q) => {
-        const v = finalItemScores[q.id];
-        if (v !== null && v !== undefined) {
-          const w = adjustments.weightItems ? getQuestionWeight(q) : 1;
-          allNum += v * w;
-          allDen += w;
-        }
-      });
-      const finalNota = allDen > 0 ? allNum / allDen : null;
-
-      const profIds = new Set(
-        closedQuestions.filter((q) => q.isProfessorScore).map((q) => q.id)
-      );
-      let prNum = 0;
-      let prDen = 0;
-      closedQuestions
-        .filter((q) => profIds.has(q.id))
-        .forEach((q) => {
-          const v = finalItemScores[q.id];
-          if (v !== null && v !== undefined) {
-            const w = adjustments.weightItems ? getQuestionWeight(q) : 1;
-            prNum += v * w;
-            prDen += w;
-          }
-        });
-      const finalNotaPr = prDen > 0 ? prNum / prDen : null;
-
-      const partSource =
-        withData.length > 0
-          ? withData
-          : campaigns
-              .map((c) => perCampaign[c.id])
-              .filter((m) => m && m.totalAlumnos > 0);
-
-      const avgParticipantes =
-        partSource.length > 0
-          ? partSource.reduce((acc, m) => acc + m.participantes, 0) / partSource.length
-          : 0;
-      const avgTotalAlumnos =
-        partSource.length > 0
-          ? partSource.reduce((acc, m) => acc + m.totalAlumnos, 0) / partSource.length
-          : rosterN;
-
-      const partVals = partSource
-        .map((m) => m.participacion)
-        .filter((v) => v !== null && v !== undefined);
-      const finalPart =
-        partVals.length > 0
-          ? partVals.reduce((a, b) => a + b, 0) / partVals.length
-          : avgTotalAlumnos > 0
-          ? 0
-          : null;
-
-      // Tendencia en FINAL = última eval con datos vs penúltima
-      let finalNotaTrend = null;
-      let finalNotaPrTrend = null;
-      const finalItemTrends = {};
-      if (withData.length >= 2) {
-        const latest = withData[withData.length - 1];
-        const prev = withData[withData.length - 2];
-        finalNotaTrend = latest.nota !== null && prev.nota !== null ? latest.nota - prev.nota : null;
-        finalNotaPrTrend =
-          latest.notaPr !== null && prev.notaPr !== null ? latest.notaPr - prev.notaPr : null;
-        closedQuestions.forEach((q) => {
-          const a = latest.itemScores[q.id];
-          const b = prev.itemScores[q.id];
-          finalItemTrends[q.id] = a !== null && b !== null ? a - b : null;
-        });
+  // Versión homogénea para comparativa histórica (solo aplica Part.; Pond. y Camp. quedan con peso estándar)
+  const liveHistoryStatsByImp = useMemo(() => {
+    const raw = buildProfessorStatsByImp({
+      assignments,
+      campaigns,
+      instances,
+      responses,
+      template,
+      closedQuestions,
+      rosterCountsByImp,
+      adjustments: {
+        adjustParticipation: adjustments.adjustParticipation,
+        weightItems: false,
+        weightCampaigns: false
       }
-
-      result[assign.id] = {
-        FINAL: {
-          participantes: withData.reduce((acc, m) => acc + m.participantes, 0),
-          avgParticipantes,
-          avgTotalAlumnos,
-          totalAlumnos: avgTotalAlumnos,
-          participacion: finalPart,
-          itemScores: finalItemScores,
-          itemDistributions: finalItemDistributions,
-          nota: finalNota,
-          notaPr: finalNotaPr,
-          notaTrend: finalNotaTrend,
-          notaPrTrend: finalNotaPrTrend,
-          itemTrends: finalItemTrends,
-          evalsCount: withData.length
-        },
-        perCampaign
+    });
+    const out = {};
+    Object.entries(raw).forEach(([impId, val]) => {
+      const fin = val.FINAL;
+      out[impId] = {
+        participantes: fin.participantes,
+        participacion: fin.participacion,
+        nota: fin.nota,
+        notaPr: fin.notaPr
       };
     });
-
-    return result;
-  }, [assignments, campaigns, instances, responses, template, closedQuestions, rosterCountsByImp, adjustments]);
+    return out;
+  }, [assignments, campaigns, instances, responses, template, closedQuestions, rosterCountsByImp, adjustments.adjustParticipation]);
 
   const selectedAssignment = useMemo(
     () => assignments.find((a) => a.id === selectedImpId) || null,
@@ -503,7 +552,9 @@ export default function ProfessorSurveys() {
     historicalRecords.forEach((rec) => {
       const curso = String(rec.cursoAcademicoLabel || '').trim();
       if (!curso) return;
-      const { nota, notaPr } = computeRecordScores(rec, template, adjustments.weightItems);
+      const { nota, notaPr } = computeRecordScores(rec, template, {
+        adjustParticipation: adjustments.adjustParticipation
+      });
       if (!byYear.has(curso)) {
         byYear.set(curso, { curso, modules: [], isLive: false });
       }
@@ -520,7 +571,7 @@ export default function ProfessorSurveys() {
     if (curYearLabel && !byYear.has(curYearLabel) && assignments.length > 0) {
       const liveMods = assignments
         .map((a) => {
-          const fin = moduleStatsByImp[a.id]?.FINAL;
+          const fin = liveHistoryStatsByImp[a.id];
           if (!fin || !fin.participantes) return null;
           return {
             grupoNombre: a.grupoNombre || '',
@@ -547,7 +598,20 @@ export default function ProfessorSurveys() {
         };
       })
       .sort((a, b) => getAcademicYearOrder(a.curso) - getAcademicYearOrder(b.curso));
-  }, [historicalRecords, template, adjustments.weightItems, academicYears, selectedYearId, assignments, moduleStatsByImp]);
+  }, [
+    historicalRecords,
+    template,
+    adjustments.adjustParticipation,
+    academicYears,
+    selectedYearId,
+    assignments,
+    liveHistoryStatsByImp
+  ]);
+
+  const personalHistoryByYear = useMemo(
+    () => new Map(personalHistoryTimeline.map((y) => [y.curso, y])),
+    [personalHistoryTimeline]
+  );
 
   const ownHistoricalIds = useMemo(
     () => new Set(historicalRecords.map((r) => r.id)),
@@ -572,7 +636,9 @@ export default function ProfessorSurveys() {
 
       const curso = String(rec.cursoAcademicoLabel || '').trim();
       if (!curso) return;
-      const { nota, notaPr } = computeRecordScores(rec, template, adjustments.weightItems);
+      const { nota, notaPr } = computeRecordScores(rec, template, {
+        adjustParticipation: adjustments.adjustParticipation
+      });
       if (!byYear.has(curso)) {
         byYear.set(curso, { curso, entries: [], isLive: false });
       }
@@ -586,7 +652,7 @@ export default function ProfessorSurveys() {
     });
 
     const curYearLabel = academicYears.find((y) => y.id === selectedYearId)?.nombre || '';
-    const liveFin = moduleStatsByImp[selectedAssignment.id]?.FINAL;
+    const liveFin = liveHistoryStatsByImp[selectedAssignment.id];
     if (curYearLabel && !byYear.has(curYearLabel) && liveFin && liveFin.participantes > 0) {
       byYear.set(curYearLabel, {
         curso: curYearLabel,
@@ -628,10 +694,10 @@ export default function ProfessorSurveys() {
     moduleHistoryBenchmarks,
     ownHistoricalIds,
     template,
-    adjustments.weightItems,
+    adjustments.adjustParticipation,
     academicYears,
     selectedYearId,
-    moduleStatsByImp
+    liveHistoryStatsByImp
   ]);
 
   // Grupos en los que imparte el profesor para mostrar botones de "Enlace QR" por grupo (Opción B)
@@ -782,7 +848,7 @@ export default function ProfessorSurveys() {
         </div>
       </header>
 
-      {campaigns.length === 0 ? (
+      {campaigns.length === 0 && historicalRecords.length === 0 && moduleHistoryBenchmarks.length === 0 ? (
         <div className="glass-panel" style={{ padding: '3rem 2rem', textAlign: 'center', borderRadius: '18px' }}>
           <BarChart3 size={44} style={{ opacity: 0.3, marginBottom: '0.75rem' }} />
           <h2 style={{ marginBottom: '0.5rem' }}>Aún no hay encuestas publicadas este curso</h2>
@@ -792,7 +858,7 @@ export default function ProfessorSurveys() {
         </div>
       ) : (
         <>
-          {/* Selector de evaluación (FINAL vs individuales) */}
+          {/* Selector de evaluación (FINAL, convocatorias e Histórico) */}
           <div style={styles.evalBar}>
             <button
               type="button"
@@ -843,17 +909,47 @@ export default function ProfessorSurveys() {
               </button>
             ))}
 
+            <button
+              type="button"
+              onClick={() => setSelectedView('HISTORICO')}
+              style={{
+                ...styles.evalPill,
+                ...(selectedView === 'HISTORICO'
+                  ? {
+                      borderColor: 'rgba(16, 185, 129, 0.5)',
+                      background: 'rgba(16, 185, 129, 0.16)',
+                      color: '#6ee7b7'
+                    }
+                  : {})
+              }}
+              title="Evolución histórica del módulo seleccionado y tu trayectoria global como docente"
+            >
+              <TrendingUp size={14} />
+              <span>Histórico</span>
+            </button>
+
             <div style={{ marginLeft: 'auto' }}>
               <SurveyAdjustmentsBar
                 adjustments={adjustments}
                 onChange={setAdjustments}
                 campaignsCount={campaigns.length}
+                disabledKeys={selectedView === 'HISTORICO' ? ['weightItems', 'weightCampaigns'] : []}
               />
             </div>
           </div>
 
-          {/* Botones de Enlace QR por grupo (Opción B: un solo enlace por grupo) */}
-          {groupQrByCampaign.length > 0 && (
+          {campaigns.length === 0 && selectedView !== 'HISTORICO' ? (
+            <div className="glass-panel" style={{ padding: '3rem 2rem', textAlign: 'center', borderRadius: '18px' }}>
+              <BarChart3 size={44} style={{ opacity: 0.3, marginBottom: '0.75rem' }} />
+              <h2 style={{ marginBottom: '0.5rem' }}>Aún no hay encuestas publicadas este curso</h2>
+              <p style={{ maxWidth: '520px', margin: '0 auto', fontSize: '0.92rem' }}>
+                Cuando el Jefe de Departamento publique una convocatoria (p. ej. "1ª Evaluación"), podrás seguir aquí la participación y consultar tus resultados y comentarios anónimos.
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* Botones de Enlace QR por grupo (Opción B: un solo enlace por grupo) */}
+              {selectedView !== 'HISTORICO' && groupQrByCampaign.length > 0 && (
             <div
               className="glass-panel"
               style={{
@@ -923,7 +1019,12 @@ export default function ProfessorSurveys() {
             {assignments.map((assign) => {
               const entry = moduleStatsByImp[assign.id];
               const m =
-                selectedView === 'FINAL'
+                selectedView === 'HISTORICO'
+                  ? {
+                      ...(entry?.FINAL || {}),
+                      ...(liveHistoryStatsByImp[assign.id] || {})
+                    }
+                  : selectedView === 'FINAL'
                   ? entry?.FINAL
                   : entry?.perCampaign?.[selectedView];
               const isSel = assign.id === selectedImpId;
@@ -967,7 +1068,7 @@ export default function ProfessorSurveys() {
                     <div style={{ textAlign: 'right' }}>
                       <span style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', display: 'block' }}>Part.</span>
                       <strong style={{ fontSize: '0.92rem', color: '#34d399', whiteSpace: 'nowrap' }}>
-                        {selectedView === 'FINAL'
+                        {selectedView === 'FINAL' || selectedView === 'HISTORICO'
                           ? `${formatCountValue(m?.avgParticipantes ?? 0)}/${formatCountValue(m?.avgTotalAlumnos ?? 0)}`
                           : `${m?.participantes || 0}/${m?.totalAlumnos || 0}`}
                       </strong>
@@ -984,8 +1085,8 @@ export default function ProfessorSurveys() {
             })}
           </div>
 
-          {/* Detalle del módulo seleccionado */}
-          {selectedAssignment && selectedMetrics && (
+          {/* Detalle del módulo seleccionado (convocatorias / FINAL) */}
+          {selectedView !== 'HISTORICO' && selectedAssignment && selectedMetrics && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', marginTop: '1.5rem' }}>
               {/* Panel de control criptográfico por evaluación para este módulo */}
               {selectedModuleInstances.length > 0 && (
@@ -1311,92 +1412,6 @@ export default function ProfessorSurveys() {
                 )}
               </div>
 
-              {/* Evolución histórica anonimizada del módulo seleccionado */}
-              {selectedAssignment && selectedModuleHistory.years.length > 0 && (
-                <div
-                  className="glass-panel"
-                  style={{
-                    padding: '1.4rem 1.5rem',
-                    borderRadius: '18px',
-                    borderLeft: '4px solid #60a5fa'
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.8rem' }}>
-                    <div>
-                      <h2 style={{ fontSize: '1.15rem', fontWeight: '800' }}>
-                        Evolución Histórica de {selectedModuleHistory.cursoKey} · {selectedModuleHistory.sigla}
-                      </h2>
-                      <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                        Puntuaciones globales del módulo por curso (tus años se marcan; los impartidos por otros docentes permanecen anonimizados).
-                      </p>
-                    </div>
-                    <span className="badge" style={{ color: '#93c5fd', borderColor: 'rgba(59, 130, 246, 0.35)' }}>
-                      {selectedModuleHistory.years.length} cursos
-                    </span>
-                  </div>
-
-                  <HistoryLineChart
-                    years={selectedModuleHistory.years.map((y) => y.curso)}
-                    height={180}
-                    minY={2}
-                    maxY={10}
-                    series={[
-                      {
-                        id: 'mod_bench',
-                        label: `${selectedModuleHistory.cursoKey} ${selectedModuleHistory.sigla}`,
-                        color: '#60a5fa',
-                        strokeWidth: 2.6,
-                        pointRadius: 4.2,
-                        showValues: true,
-                        points: selectedModuleHistory.years.map((y) => ({
-                          value: y.mediaNota,
-                          isLive: y.isLive
-                        }))
-                      }
-                    ]}
-                  />
-
-                  <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap', marginTop: '0.8rem' }}>
-                    {selectedModuleHistory.years.map((yr) => {
-                      const heat = getScoreHeatmapStyle(yr.mediaNota);
-                      return (
-                        <div
-                          key={yr.curso}
-                          style={{
-                            padding: '0.55rem 0.75rem',
-                            borderRadius: '10px',
-                            background: 'rgba(255,255,255,0.03)',
-                            border: `1px solid ${yr.hasOwn ? 'rgba(52, 211, 153, 0.4)' : 'rgba(255,255,255,0.07)'}`,
-                            fontSize: '0.75rem',
-                            minWidth: '150px'
-                          }}
-                        >
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.3rem' }}>
-                            <strong style={{ color: yr.isLive ? '#fbbf24' : '#e2e8f0' }}>
-                              {yr.curso}{yr.isLive ? ' *' : ''}
-                            </strong>
-                            <span style={{ padding: '1px 6px', borderRadius: '5px', fontWeight: '800', background: heat.background, color: heat.color }}>
-                              {formatScore(yr.mediaNota, 1)}
-                            </span>
-                          </div>
-                          {yr.entries.map((e, idx) => (
-                            <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', color: 'var(--text-secondary)' }}>
-                              <span>
-                                {e.grupoNombre}:{' '}
-                                <strong style={{ color: e.isOwn ? '#6ee7b7' : '#94a3b8' }}>
-                                  {e.isOwn ? 'Impartido por ti' : 'Otro docente'}
-                                </strong>
-                              </span>
-                              <strong style={{ color: '#e2e8f0' }}>{formatScore(e.nota, 1)}</strong>
-                            </div>
-                          ))}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
               {/* Comentarios Abiertos Anónimos (Privados solo para el profesor) */}
               <div
                 className="glass-panel"
@@ -1470,91 +1485,250 @@ export default function ProfessorSurveys() {
               </div>
             </div>
           )}
-        </>
-      )}
 
-      {/* Tu evolución histórica (si existen registros en encuesta_historicos para este docente) */}
-      {historicalRecords.length > 0 && personalHistoryTimeline.length > 0 && (
-        <div
-          className="glass-panel"
-          style={{
-            padding: '1.4rem 1.5rem',
-            borderRadius: '18px',
-            marginTop: '1.35rem',
-            borderLeft: '4px solid #34d399'
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.9rem' }}>
-            <div>
-              <h2 style={{ fontSize: '1.2rem', fontWeight: '800' }}>
-                Tu Evolución Histórica (Nota PR)
-              </h2>
-              <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-                Histórico de cursos anteriores combinado con el curso actual.
-              </p>
-            </div>
-            <span className="badge" style={{ color: '#6ee7b7', borderColor: 'rgba(16, 185, 129, 0.35)' }}>
-              {personalHistoryTimeline.length} cursos
-            </span>
-          </div>
-
-          <div style={{ marginBottom: '0.9rem' }}>
-            <HistoryLineChart
-              years={personalHistoryTimeline.map((y) => y.curso)}
-              height={175}
-              minY={2}
-              maxY={10}
-              series={[
-                {
-                  id: 'own_pr',
-                  label: 'Tu Nota PR',
-                  color: '#34d399',
+          {/* ================= PESTAÑA DEDICADA: HISTÓRICO ================= */}
+          {selectedView === 'HISTORICO' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.35rem', marginTop: '1.35rem' }}>
+              {/* Tarjeta 1: Histórico del módulo seleccionado + línea base global del profesor */}
+              {selectedAssignment && selectedModuleHistory.years.length > 0 ? (() => {
+                const modYears = selectedModuleHistory.years.map((y) => y.curso);
+                const refPoints = selectedModuleHistory.years.map((y) => {
+                  const own = personalHistoryByYear.get(y.curso);
+                  return {
+                    value: own?.mediaPr ?? null,
+                    isLive: !!own?.isLive
+                  };
+                });
+                const hasRefLine = refPoints.some((p) => p.value !== null && p.value !== undefined);
+                const chartSeries = [];
+                if (hasRefLine) {
+                  chartSeries.push({
+                    id: 'own_global_ref',
+                    label: 'Tu evolución global (Nota PR)',
+                    color: '#34d399',
+                    strokeWidth: 2,
+                    pointRadius: 3.2,
+                    dashed: true,
+                    opacity: 0.8,
+                    showValues: false,
+                    points: refPoints
+                  });
+                }
+                chartSeries.push({
+                  id: 'mod_bench',
+                  label: `${selectedModuleHistory.cursoKey} ${selectedModuleHistory.sigla}`,
+                  color: '#60a5fa',
                   strokeWidth: 2.8,
                   pointRadius: 4.5,
                   showValues: true,
-                  points: personalHistoryTimeline.map((y) => ({
-                    value: y.mediaPr,
+                  points: selectedModuleHistory.years.map((y) => ({
+                    value: y.mediaNota,
                     isLive: y.isLive
                   }))
-                }
-              ]}
-            />
-          </div>
+                });
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.65rem' }}>
-            {personalHistoryTimeline.map((yr) => {
-              const heat = getScoreHeatmapStyle(yr.mediaPr);
-              return (
+                return (
+                  <div
+                    className="glass-panel"
+                    style={{
+                      padding: '1.4rem 1.5rem',
+                      borderRadius: '18px',
+                      borderLeft: '4px solid #60a5fa'
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.6rem', marginBottom: '0.85rem' }}>
+                      <div>
+                        <h2 style={{ fontSize: '1.15rem', fontWeight: '800' }}>
+                          Evolución Histórica de {selectedModuleHistory.cursoKey} · {selectedModuleHistory.sigla}
+                        </h2>
+                        <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                          Puntuaciones globales del módulo por curso (tus años se marcan; los impartidos por otros docentes permanecen anonimizados).
+                        </p>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                        <span className="badge" style={{ color: '#93c5fd', borderColor: 'rgba(59, 130, 246, 0.35)', gap: '6px' }}>
+                          <span style={{ width: '10px', height: '2.5px', background: '#60a5fa', display: 'inline-block', borderRadius: '2px' }} />
+                          Media del módulo
+                        </span>
+                        {hasRefLine && (
+                          <span className="badge" style={{ color: '#6ee7b7', borderColor: 'rgba(16, 185, 129, 0.35)', gap: '6px' }}>
+                            <span style={{ width: '12px', height: '0px', borderTop: '2px dashed #34d399', display: 'inline-block' }} />
+                            Tu evolución global (Nota PR)
+                          </span>
+                        )}
+                        <span className="badge" style={{ color: '#93c5fd', borderColor: 'rgba(59, 130, 246, 0.35)' }}>
+                          {selectedModuleHistory.years.length} cursos
+                        </span>
+                        {adjustments.adjustParticipation && (
+                          <span className="badge" style={{ color: '#6ee7b7', borderColor: 'rgba(16, 185, 129, 0.35)' }}>
+                            Ajuste Part. aplicado
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <HistoryLineChart
+                      years={modYears}
+                      height={190}
+                      minY={2}
+                      maxY={10}
+                      series={chartSeries}
+                    />
+
+                    <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap', marginTop: '0.85rem' }}>
+                      {selectedModuleHistory.years.map((yr) => {
+                        const heat = getScoreHeatmapStyle(yr.mediaNota);
+                        return (
+                          <div
+                            key={yr.curso}
+                            style={{
+                              padding: '0.55rem 0.75rem',
+                              borderRadius: '10px',
+                              background: 'rgba(255,255,255,0.03)',
+                              border: `1px solid ${yr.hasOwn ? 'rgba(52, 211, 153, 0.4)' : 'rgba(255,255,255,0.07)'}`,
+                              fontSize: '0.75rem',
+                              minWidth: '155px'
+                            }}
+                          >
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.3rem' }}>
+                              <strong style={{ color: yr.isLive ? '#fbbf24' : '#e2e8f0' }}>
+                                {yr.curso}{yr.isLive ? ' *' : ''}
+                              </strong>
+                              <span style={{ padding: '1px 6px', borderRadius: '5px', fontWeight: '800', background: heat.background, color: heat.color }}>
+                                {formatScore(yr.mediaNota, 1)}
+                              </span>
+                            </div>
+                            {yr.entries.map((e, idx) => (
+                              <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', color: 'var(--text-secondary)' }}>
+                                <span>
+                                  {e.grupoNombre}:{' '}
+                                  <strong style={{ color: e.isOwn ? '#6ee7b7' : '#94a3b8' }}>
+                                    {e.isOwn ? 'Impartido por ti' : 'Otro docente'}
+                                  </strong>
+                                </span>
+                                <strong style={{ color: '#e2e8f0' }}>{formatScore(e.nota, 1)}</strong>
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })() : (
+                <div className="glass-panel" style={{ padding: '1.5rem', borderRadius: '18px', borderLeft: '4px solid #60a5fa' }}>
+                  <h2 style={{ fontSize: '1.1rem', fontWeight: '800', marginBottom: '0.35rem' }}>
+                    Evolución Histórica de {selectedModuleHistory.cursoKey ? `${selectedModuleHistory.cursoKey} · ${selectedModuleHistory.sigla}` : 'módulo'}
+                  </h2>
+                  <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+                    No hay registros históricos disponibles para el módulo seleccionado.
+                  </p>
+                </div>
+              )}
+
+              {/* Tarjeta 2: Histórico global del profesor */}
+              {personalHistoryTimeline.length > 0 ? (
                 <div
-                  key={yr.curso}
+                  className="glass-panel"
                   style={{
-                    padding: '0.75rem 0.9rem',
-                    borderRadius: '12px',
-                    background: 'rgba(255,255,255,0.03)',
-                    border: `1px solid ${yr.isLive ? 'rgba(251, 191, 36, 0.4)' : 'rgba(255,255,255,0.07)'}`
+                    padding: '1.4rem 1.5rem',
+                    borderRadius: '18px',
+                    borderLeft: '4px solid #34d399'
                   }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem' }}>
-                    <strong style={{ fontSize: '0.86rem', color: yr.isLive ? '#fbbf24' : '#e2e8f0' }}>
-                      {yr.curso}{yr.isLive ? ' *' : ''}
-                    </strong>
-                    <span style={{ padding: '2px 7px', borderRadius: '6px', fontSize: '0.8rem', fontWeight: '800', background: heat.background, color: heat.color }}>
-                      {formatScore(yr.mediaPr, 2)}
-                    </span>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.9rem' }}>
+                    <div>
+                      <h2 style={{ fontSize: '1.15rem', fontWeight: '800' }}>
+                        Tu Evolución Histórica como profesor en todos tus módulos (Nota PR)
+                      </h2>
+                      <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                        Histórico de cursos anteriores combinado con el curso actual.
+                      </p>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                      <span className="badge" style={{ color: '#6ee7b7', borderColor: 'rgba(16, 185, 129, 0.35)' }}>
+                        {personalHistoryTimeline.length} cursos
+                      </span>
+                      {adjustments.adjustParticipation && (
+                        <span className="badge" style={{ color: '#6ee7b7', borderColor: 'rgba(16, 185, 129, 0.35)' }}>
+                          Ajuste Part. aplicado
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
-                    {yr.modules.map((m, idx) => (
-                      <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', gap: '6px' }}>
-                        <span>{m.grupoNombre} · {m.asignaturaSigla}</span>
-                        <strong style={{ color: '#cbd5e1' }}>{formatScore(m.notaPr, 1)}</strong>
-                      </div>
-                    ))}
+
+                  <div style={{ marginBottom: '0.9rem' }}>
+                    <HistoryLineChart
+                      years={personalHistoryTimeline.map((y) => y.curso)}
+                      height={180}
+                      minY={2}
+                      maxY={10}
+                      series={[
+                        {
+                          id: 'own_pr',
+                          label: 'Tu Nota PR',
+                          color: '#34d399',
+                          strokeWidth: 2.8,
+                          pointRadius: 4.5,
+                          showValues: true,
+                          points: personalHistoryTimeline.map((y) => ({
+                            value: y.mediaPr,
+                            isLive: y.isLive
+                          }))
+                        }
+                      ]}
+                    />
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.65rem' }}>
+                    {personalHistoryTimeline.map((yr) => {
+                      const heat = getScoreHeatmapStyle(yr.mediaPr);
+                      return (
+                        <div
+                          key={yr.curso}
+                          style={{
+                            padding: '0.75rem 0.9rem',
+                            borderRadius: '12px',
+                            background: 'rgba(255,255,255,0.03)',
+                            border: `1px solid ${yr.isLive ? 'rgba(251, 191, 36, 0.4)' : 'rgba(255,255,255,0.07)'}`
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem' }}>
+                            <strong style={{ fontSize: '0.86rem', color: yr.isLive ? '#fbbf24' : '#e2e8f0' }}>
+                              {yr.curso}{yr.isLive ? ' *' : ''}
+                            </strong>
+                            <span style={{ padding: '2px 7px', borderRadius: '6px', fontSize: '0.8rem', fontWeight: '800', background: heat.background, color: heat.color }}>
+                              {formatScore(yr.mediaPr, 2)}
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
+                            {yr.modules.map((m, idx) => (
+                              <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', gap: '6px' }}>
+                                <span>{m.grupoNombre} · {m.asignaturaSigla}</span>
+                                <strong style={{ color: '#cbd5e1' }}>{formatScore(m.notaPr, 1)}</strong>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
-              );
-            })}
-          </div>
-        </div>
+              ) : (
+                <div className="glass-panel" style={{ padding: '1.5rem', borderRadius: '18px', borderLeft: '4px solid #34d399' }}>
+                  <h2 style={{ fontSize: '1.1rem', fontWeight: '800', marginBottom: '0.35rem' }}>
+                    Tu Evolución Histórica como profesor en todos tus módulos (Nota PR)
+                  </h2>
+                  <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+                    Aún no hay registros históricos vinculados a tu cuenta.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+            </>
+          )}
+        </>
       )}
 
       <PrivacyCryptoFooter />

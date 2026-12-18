@@ -29,6 +29,29 @@ export const applyParticipationShrinkage = (
   return (n * score + m * priorMean) / (n + m);
 };
 
+/**
+ * Variante de la Media Bayesiana por tasa de participación p = n/N (usada en registros históricos
+ * donde se dispone del porcentaje agregado de participación).
+ */
+export const applyParticipationShrinkageByRatio = (
+  score,
+  participationRatio,
+  priorMean = 5.0,
+  priorWeight = 0.25
+) => {
+  if (score === null || score === undefined || Number.isNaN(score)) return null;
+  if (
+    participationRatio === null ||
+    participationRatio === undefined ||
+    Number.isNaN(participationRatio) ||
+    Number(participationRatio) <= 0
+  ) {
+    return Number(score);
+  }
+  const clampedP = Math.min(1, Number(participationRatio));
+  return (clampedP * Number(score) + priorWeight * priorMean) / (clampedP + priorWeight);
+};
+
 const weightedAverage = (pairs = []) => {
   let num = 0;
   let den = 0;
