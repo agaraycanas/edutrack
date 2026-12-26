@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { signOut } from 'firebase/auth';
 import { auth, db } from '../config/firebase';
 import { doc, getDoc, collection, query, where, onSnapshot, getDocs, updateDoc } from 'firebase/firestore';
@@ -16,6 +16,8 @@ export default function DashboardLayout({ children }) {
   const [pendingCount, setPendingCount] = useState(0);
   const [centerStaff, setCenterStaff] = useState([]);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  const [isRoleMenuOpen, setIsRoleMenuOpen] = useState(false);
+  const roleMenuRef = useRef(null);
   const RANKS = {
     alumno: 20,
     profesor: 40,
@@ -74,6 +76,24 @@ export default function DashboardLayout({ children }) {
   useEffect(() => {
     fetchProfile();
   }, [activeRole]);
+
+  useEffect(() => {
+    if (!isRoleMenuOpen) return;
+    const handleClickOutside = (e) => {
+      if (roleMenuRef.current && !roleMenuRef.current.contains(e.target)) {
+        setIsRoleMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') setIsRoleMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isRoleMenuOpen]);
 
   // Listener para el staff del centro (necesario para la jerarquía de la badge)
   useEffect(() => {
@@ -158,6 +178,7 @@ export default function DashboardLayout({ children }) {
   }, [auth.currentUser, activeRole, userProfile, centerStaff]);
 
   const handleRoleChange = (newRole, newIesId) => {
+    setIsRoleMenuOpen(false);
     setActiveRole(newRole);
     localStorage.setItem('activeRole', newRole);
     if (newIesId) {
@@ -165,6 +186,11 @@ export default function DashboardLayout({ children }) {
     }
     navigate('/home');
   };
+
+  const activeUserRoles = (userProfile?.roles || []).filter(
+    r => r.estado === 'activo' && r.rol?.toLowerCase() !== 'alumno'
+  );
+  const canSwitchRole = activeUserRoles.length > 1;
 
   const handleLogout = async () => {
     try {
@@ -343,36 +369,94 @@ export default function DashboardLayout({ children }) {
     userProfile: {
       display: 'flex',
       alignItems: 'center',
-      gap: '0.75rem',
-      padding: '0.4rem 0.6rem',
+      gap: '0.5rem',
+      padding: '0.3rem 0.45rem',
       borderRadius: '12px',
-      transition: 'background-color 0.2s ease'
+      backgroundColor: 'rgba(255, 255, 255, 0.04)',
+      border: '1px solid rgba(255, 255, 255, 0.08)',
+      position: 'relative',
+      transition: 'background-color 0.2s ease, border-color 0.2s ease'
+    },
+    avatarButton: {
+      background: 'none',
+      border: 'none',
+      padding: 0,
+      margin: 0,
+      cursor: 'pointer',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: '10px',
+      flexShrink: 0,
+      transition: 'transform 0.15s ease, box-shadow 0.15s ease'
     },
     avatar: {
       width: '36px',
       height: '36px',
       borderRadius: '10px',
       objectFit: 'cover',
-      border: '2px solid var(--active-role-bg)'
+      border: '2px solid var(--active-role-bg)',
+      display: 'block'
+    },
+    roleTrigger: {
+      display: 'flex',
+      alignItems: 'center',
+      gap: '0.6rem',
+      background: 'none',
+      border: 'none',
+      padding: '0.2rem 0.45rem',
+      margin: 0,
+      borderRadius: '8px',
+      textAlign: 'left',
+      color: 'inherit',
+      transition: 'background-color 0.15s ease'
     },
     userInfo: {
       display: 'flex',
-      flexDirection: 'column'
+      flexDirection: 'column',
+      lineHeight: 1.25
     },
     userName: {
       fontSize: '0.875rem',
       fontWeight: '600',
       color: 'var(--text-primary)'
     },
-    roleSelect: {
+    roleLabel: {
       fontSize: '0.75rem',
       color: 'var(--text-secondary)',
-      border: 'none',
-      backgroundColor: 'transparent',
-      padding: 0,
-      cursor: 'pointer',
-      outline: 'none',
       fontWeight: '500'
+    },
+    roleDropdown: {
+      position: 'absolute',
+      top: 'calc(100% + 8px)',
+      right: 0,
+      minWidth: '190px',
+      backgroundColor: 'var(--surface-color)',
+      border: '1px solid var(--border-color)',
+      borderRadius: '12px',
+      padding: '0.35rem',
+      boxShadow: '0 12px 28px rgba(0, 0, 0, 0.45)',
+      zIndex: 100,
+      display: 'flex',
+      flexDirection: 'column',
+      gap: '2px'
+    },
+    roleDropdownItem: {
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: '0.75rem',
+      width: '100%',
+      padding: '0.55rem 0.75rem',
+      background: 'none',
+      border: 'none',
+      borderRadius: '8px',
+      color: 'var(--text-primary)',
+      fontSize: '0.84rem',
+      fontWeight: '500',
+      textAlign: 'left',
+      cursor: 'pointer',
+      transition: 'background-color 0.15s ease'
     },
     logoutButton: {
       padding: '0.5rem 1rem',
@@ -591,48 +675,110 @@ export default function DashboardLayout({ children }) {
                   {userProfile.roles.find(r => r.rol === 'jefe_departamento' && r.iesId === localStorage.getItem('activeIesId')).departamento}
                 </div>
               )}
-              <div 
-                className="user-profile-clickable"
-                style={{ ...styles.userProfile, cursor: 'pointer' }}
-                onClick={() => setIsProfileModalOpen(true)}
-                title="Editar mi perfil"
-              >
-                <img 
-                  src={userProfile?.foto || buildLocalInitialsAvatarDataUrl(userProfile?.nombre, userProfile?.apellidos)} 
-                  alt="Avatar" 
-                  style={styles.avatar}
-                  onError={async (e) => {
-                    const imgEl = e.currentTarget;
-                    if (imgEl.dataset.retriedStorage !== '1' && auth.currentUser?.uid) {
-                      imgEl.dataset.retriedStorage = '1';
-                      const freshUrl = await resolveProfilePhotoUrl(auth.currentUser.uid, userProfile?.foto);
-                      if (freshUrl && freshUrl !== userProfile?.foto) {
-                        imgEl.src = freshUrl;
-                        setUserProfile(prev => (prev ? { ...prev, foto: freshUrl } : prev));
-                        return;
-                      }
-                    }
-                    imgEl.src = buildLocalInitialsAvatarDataUrl(userProfile?.nombre, userProfile?.apellidos);
+              <div ref={roleMenuRef} style={styles.userProfile}>
+                <button
+                  type="button"
+                  className="user-avatar-btn"
+                  style={styles.avatarButton}
+                  onClick={() => {
+                    setIsRoleMenuOpen(false);
+                    setIsProfileModalOpen(true);
                   }}
-                />
-                <div style={styles.userInfo}>
-                  <span style={styles.userName}>{userProfile ? `${userProfile.nombre} ${userProfile.apellidos}` : 'Usuario'}</span>
-                  <select 
-                    style={styles.roleSelect} 
-                    value={activeRole}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={(e) => {
-                      const selectedOption = e.target.options[e.target.selectedIndex];
-                      handleRoleChange(e.target.value, selectedOption.getAttribute('data-ies'));
+                  title="Gestionar perfil"
+                  aria-label="Gestionar perfil"
+                >
+                  <img 
+                    src={userProfile?.foto || buildLocalInitialsAvatarDataUrl(userProfile?.nombre, userProfile?.apellidos)} 
+                    alt="Avatar" 
+                    style={styles.avatar}
+                    onError={async (e) => {
+                      const imgEl = e.currentTarget;
+                      if (imgEl.dataset.retriedStorage !== '1' && auth.currentUser?.uid) {
+                        imgEl.dataset.retriedStorage = '1';
+                        const freshUrl = await resolveProfilePhotoUrl(auth.currentUser.uid, userProfile?.foto);
+                        if (freshUrl && freshUrl !== userProfile?.foto) {
+                          imgEl.src = freshUrl;
+                          setUserProfile(prev => (prev ? { ...prev, foto: freshUrl } : prev));
+                          return;
+                        }
+                      }
+                      imgEl.src = buildLocalInitialsAvatarDataUrl(userProfile?.nombre, userProfile?.apellidos);
                     }}
+                  />
+                </button>
+                {canSwitchRole ? (
+                  <button
+                    type="button"
+                    className="user-role-trigger"
+                    style={{ ...styles.roleTrigger, cursor: 'pointer' }}
+                    onClick={() => setIsRoleMenuOpen(prev => !prev)}
+                    title="Cambiar de rol"
+                    aria-haspopup="listbox"
+                    aria-expanded={isRoleMenuOpen}
                   >
-                    {userProfile?.roles?.filter(r => r.estado === 'activo' && r.rol?.toLowerCase() !== 'alumno').map(r => (
-                      <option key={(r.rol || 'rol') + (r.iesId || 'ies')} value={r.rol} data-ies={r.iesId}>
-                        {getRoleLabel(r)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                    <div style={styles.userInfo}>
+                      <span style={styles.userName}>{userProfile ? `${userProfile.nombre} ${userProfile.apellidos}` : 'Usuario'}</span>
+                      <span style={styles.roleLabel}>{getRoleLabel(activeRole)}</span>
+                    </div>
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="var(--text-secondary)"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      style={{
+                        flexShrink: 0,
+                        transition: 'transform 0.2s ease',
+                        transform: isRoleMenuOpen ? 'rotate(180deg)' : 'rotate(0deg)'
+                      }}
+                    >
+                      <polyline points="6 9 12 15 18 9"></polyline>
+                    </svg>
+                  </button>
+                ) : (
+                  <div style={{ ...styles.roleTrigger, cursor: 'default' }}>
+                    <div style={styles.userInfo}>
+                      <span style={styles.userName}>{userProfile ? `${userProfile.nombre} ${userProfile.apellidos}` : 'Usuario'}</span>
+                      <span style={styles.roleLabel}>{getRoleLabel(activeRole)}</span>
+                    </div>
+                  </div>
+                )}
+
+                {canSwitchRole && isRoleMenuOpen && (
+                  <div style={styles.roleDropdown} role="listbox" aria-label="Seleccionar rol">
+                    {activeUserRoles.map(r => {
+                      const isCurrent = r.rol === activeRole && (!r.iesId || r.iesId === localStorage.getItem('activeIesId'));
+                      return (
+                        <button
+                          key={(r.rol || 'rol') + (r.iesId || 'ies')}
+                          type="button"
+                          role="option"
+                          aria-selected={isCurrent}
+                          className="role-dropdown-item"
+                          style={{
+                            ...styles.roleDropdownItem,
+                            ...(isCurrent ? {
+                              backgroundColor: 'var(--active-role-bg)',
+                              color: 'var(--active-role-color)',
+                              fontWeight: '700'
+                            } : {})
+                          }}
+                          onClick={() => handleRoleChange(r.rol, r.iesId)}
+                        >
+                          <span>{getRoleLabel(r)}</span>
+                          {isCurrent && (
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                              <polyline points="20 6 9 17 4 12"></polyline>
+                            </svg>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
             <button className="btn-primary" style={styles.logoutButton} onClick={handleLogout}>

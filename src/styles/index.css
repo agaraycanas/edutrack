@@ -404,6 +404,19 @@ select option {
   transform: translateY(-1px);
 }
 
+.user-avatar-btn:hover {
+  transform: scale(1.06);
+  box-shadow: 0 0 0 2px var(--active-role-color);
+}
+
+.user-role-trigger:hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+
+.role-dropdown-item:hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+
 /* Sidebar Specific */
 .nav-group {
   display: flex;

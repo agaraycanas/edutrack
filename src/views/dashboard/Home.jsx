@@ -188,7 +188,7 @@ export default function Home() {
         const getMetricsForAssignments = async (assigns, usersList = []) => {
           if (assigns.length === 0) return [];
 
-          const currentYear = academicYears[0]; // Assuming current year is first
+          const currentYear = currentYearDoc || academicYears[0];
           const results = await loadMetricsForAssignments(activeIesId, assigns, currentYear);
 
           return results.map(imp => {
@@ -225,13 +225,13 @@ export default function Home() {
 
           if (myDept) {
             const allUsers = snapAllUsers.docs.map(d => ({ id: d.id, ...d.data() }));
-            // Only count professors that have a role in this department in the current IES
-            const deptProfs = allUsers.filter(u => u.roles?.some(r => r.iesId === activeIesId && r.departamento === myDept));
-            dData.profesoresCount = deptProfs.length;
+            // Profesores del departamento en el IES actual (se usa completo para resolver nombres/fotos)
+            const deptProfs = allUsers.filter(u =>
+              u.roles?.some(r => r.iesId === activeIesId && r.departamento === myDept && r.estado === 'activo')
+            );
 
             // Important: Filter imparticiones by current academic year
             let qDeptI = query(
-
               collection(db, 'ies_imparticiones'), 
               where('iesId', '==', activeIesId), 
               where('departamento', '==', myDept)
@@ -244,6 +244,14 @@ export default function Home() {
             if (currentYearId) {
               assigns = assigns.filter(a => a.cursoAcademicoId === currentYearId || a.cursoAcademicoLabel === currentYearLabel);
             }
+
+            // Contar únicamente profesores con imparticiones en el curso académico actual
+            const assignedProfIds = new Set(
+              assigns.map(a => a.usuarioId || a.profesorId).filter(Boolean)
+            );
+            dData.profesoresCount = currentYearId
+              ? deptProfs.filter(u => assignedProfIds.has(u.id)).length
+              : deptProfs.length;
 
             // Use grupoNombre to deduplicate, as group IDs might be inconsistent or duplicated across years/migrations
             const uniqueGroupNames = new Set(assigns.map(a => a.grupoNombre).filter(name => !!name));
