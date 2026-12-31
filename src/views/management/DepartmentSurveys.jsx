@@ -33,7 +33,8 @@ import {
   SlidersHorizontal,
   RefreshCw,
   QrCode,
-  TrendingUp
+  TrendingUp,
+  LayoutDashboard
 } from 'lucide-react';
 import Modal from '../../components/common/Modal';
 import SurveyManageModal from '../../components/surveys/SurveyManageModal';
@@ -127,7 +128,8 @@ export default function DepartmentSurveys() {
   const activeRole = localStorage.getItem('activeRole') || 'jefe_departamento';
 
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState('matriz'); // 'matriz' | 'resumen' | 'convocatorias' | 'plantillas'
+  const [activeTab, setActiveTab] = useState('inicio'); // 'inicio' | 'matriz' | 'resumen' | 'convocatorias' | 'historico' | 'plantillas'
+  const [selectedOverviewCycle, setSelectedOverviewCycle] = useState(null);
   const [userProfile, setUserProfile] = useState(null);
   const [userDept, setUserDept] = useState('');
   const [academicYears, setAcademicYears] = useState([]);
@@ -635,6 +637,107 @@ export default function DepartmentSurveys() {
     if (selectedMatrixView === 'FINAL') return analytics.finalView;
     return analytics.campaignViews[selectedMatrixView] || analytics.finalView;
   }, [analytics, selectedMatrixView]);
+
+  const overviewCyclesData = useMemo(() => {
+    if (!analytics.groupedColumns.length || !currentMatrixData) return [];
+
+    // Mapa de sigla de ciclo -> nombre completo de titulación (desde instancias)
+    const cycleTitleMap = {};
+    instances.forEach((inst) => {
+      const p = parseGrupoInfo(inst.grupoNombre);
+      if (p.ciclo && inst.titulacionNombre && !cycleTitleMap[p.ciclo]) {
+        const cleaned = String(inst.titulacionNombre).replace(
+          new RegExp(`^${p.ciclo}\\s*[-–:]\\s*`, 'i'),
+          ''
+        );
+        cycleTitleMap[p.ciclo] = cleaned || inst.titulacionNombre;
+      }
+    });
+
+    const cyclesMap = new Map();
+    analytics.groupedColumns.forEach((grp) => {
+      const ciclo = grp.parsed.ciclo || 'OTROS';
+      if (!cyclesMap.has(ciclo)) {
+        cyclesMap.set(ciclo, {
+          ciclo,
+          titulo: cycleTitleMap[ciclo] || ciclo,
+          groups: []
+        });
+      }
+
+      const modItems = grp.columns.map((col) => {
+        const m = currentMatrixData.metricsByImp[col.imparticionId] || {};
+        return {
+          col,
+          sigla: col.asignaturaSigla,
+          nombre: col.asignaturaNombre,
+          nota: m.nota ?? null,
+          participacion: m.participacion ?? null,
+          participantes: m.participantes || 0,
+          totalAlumnos: m.totalAlumnos || 0
+        };
+      });
+
+      const grpResps = modItems.reduce((acc, x) => acc + x.participantes, 0);
+      const grpTotal = modItems.reduce((acc, x) => acc + x.totalAlumnos, 0);
+      const grpPartVals = modItems
+        .map((x) => x.participacion)
+        .filter((v) => v !== null && v !== undefined);
+      const grpPartAvg =
+        grpPartVals.length > 0
+          ? grpPartVals.reduce((a, b) => a + b, 0) / grpPartVals.length
+          : grpTotal > 0
+            ? grpResps / grpTotal
+            : null;
+
+      const grpNota = currentMatrixData.mediaGrupo?.[grp.grupoNombre] ?? null;
+
+      cyclesMap.get(ciclo).groups.push({
+        grupoId: grp.grupoId,
+        grupoNombre: grp.grupoNombre,
+        nivel: grp.parsed.nivel,
+        nota: grpNota,
+        participacion: grpPartAvg,
+        participantes: grpResps,
+        totalAlumnos: grpTotal,
+        modules: modItems
+      });
+    });
+
+    return Array.from(cyclesMap.values())
+      .sort((a, b) => a.ciclo.localeCompare(b.ciclo, 'es', { numeric: true }))
+      .map((c) => {
+        const allMods = c.groups.flatMap((g) => g.modules);
+        const totalResps = allMods.reduce((acc, m) => acc + m.participantes, 0);
+        const totalAlu = allMods.reduce((acc, m) => acc + m.totalAlumnos, 0);
+        const partVals = allMods
+          .map((m) => m.participacion)
+          .filter((v) => v !== null && v !== undefined);
+        const participacion =
+          partVals.length > 0
+            ? partVals.reduce((a, b) => a + b, 0) / partVals.length
+            : totalAlu > 0
+              ? totalResps / totalAlu
+              : null;
+
+        const grpNotas = c.groups
+          .map((g) => g.nota)
+          .filter((v) => v !== null && v !== undefined);
+        const nota =
+          grpNotas.length > 0
+            ? grpNotas.reduce((a, b) => a + b, 0) / grpNotas.length
+            : null;
+
+        return {
+          ...c,
+          nota,
+          participacion,
+          participantes: totalResps,
+          totalAlumnos: totalAlu,
+          modulesCount: allMods.length
+        };
+      });
+  }, [analytics.groupedColumns, currentMatrixData, instances]);
 
   useEffect(() => {
     if (activeTab !== 'matriz') return;
@@ -1504,6 +1607,15 @@ export default function DepartmentSurveys() {
         <div style={styles.tabsBar}>
           <button
             type="button"
+            onClick={() => setActiveTab('inicio')}
+            title="Resumen visual del departamento y por ciclos"
+            style={{ ...styles.tabBtn, ...(activeTab === 'inicio' ? styles.tabBtnActive : {}) }}
+          >
+            <LayoutDashboard size={15} />
+            <span>Inicio</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('matriz')}
             title="Cuadro de Resultados (Matriz sobre 10)"
             style={{ ...styles.tabBtn, ...(activeTab === 'matriz' ? styles.tabBtnActive : {}) }}
@@ -1558,6 +1670,479 @@ export default function DepartmentSurveys() {
           />
         )}
       </div>
+
+      {/* ================= TAB 0: INICIO / RESUMEN VISUAL ================= */}
+      {activeTab === 'inicio' && (
+        <>
+          {analytics.columns.length === 0 ? (
+            <div className="glass-panel" style={{ padding: '3rem', textAlign: 'center', borderRadius: '18px' }}>
+              <LayoutDashboard size={44} style={{ opacity: 0.3, marginBottom: '0.75rem' }} />
+              <h2 style={{ marginBottom: '0.5rem' }}>Sin convocatorias publicadas aún</h2>
+              <p style={{ marginBottom: '1.25rem' }}>
+                Pulsa en "Publicar" para lanzar una convocatoria (p. ej. 1ª Evaluación) para los módulos del departamento.
+              </p>
+              <button type="button" className="btn-primary" style={{ margin: '0 auto' }} onClick={openPublishModal}>
+                <Plus size={16} /> Publicar Primera Convocatoria
+              </button>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+              {/* Selector de evaluación */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMatrixView('FINAL')}
+                    style={{
+                      ...styles.evalPill,
+                      ...(selectedMatrixView === 'FINAL' ? styles.evalPillActive : {})
+                    }}
+                  >
+                    FINAL (Media)
+                  </button>
+                  {analytics.orderedCampaigns.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setSelectedMatrixView(c.id)}
+                      style={{
+                        ...styles.evalPill,
+                        ...(selectedMatrixView === c.id ? styles.evalPillActive : {})
+                      }}
+                    >
+                      {c.titulo}
+                    </button>
+                  ))}
+                </div>
+                <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                  Pulsa en cualquier ciclo para desplegar el detalle por grupos
+                </span>
+              </div>
+
+              {/* Burbuja principal del Departamento */}
+              {(() => {
+                const deptScoreHeat = getScoreHeatmapStyle(currentMatrixData.mediaGlobal);
+                const deptPartHeat = getParticipationHeatmapStyle(currentMatrixData.participacionGlobal);
+                const deptPartPct =
+                  currentMatrixData.participacionGlobal !== null && currentMatrixData.participacionGlobal !== undefined
+                    ? Math.round(currentMatrixData.participacionGlobal * 100)
+                    : 0;
+                const activeViewLabel =
+                  selectedMatrixView === 'FINAL'
+                    ? 'Media acumulada'
+                    : analytics.orderedCampaigns.find((c) => c.id === selectedMatrixView)?.titulo || '';
+
+                return (
+                  <div
+                    className="glass-panel"
+                    style={{
+                      padding: '1.5rem 1.75rem',
+                      borderRadius: '20px',
+                      borderLeft: '5px solid var(--accent-primary)',
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '1.5rem',
+                      background: 'linear-gradient(135deg, rgba(99, 102, 241, 0.1), rgba(15, 23, 42, 0.55))'
+                    }}
+                  >
+                    <div style={{ minWidth: '220px', flex: '1 1 240px' }}>
+                      <div style={{ fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '1.2px', color: 'var(--text-secondary)', fontWeight: '700', marginBottom: '0.3rem' }}>
+                        Resumen del Departamento · {activeViewLabel}
+                      </div>
+                      <h2 style={{ margin: 0, fontSize: '1.35rem', fontWeight: '800', color: 'var(--text-primary)' }}>
+                        {userDept || 'Departamento'}
+                      </h2>
+                      <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', marginTop: '0.6rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                        <span style={{ background: 'rgba(255,255,255,0.06)', padding: '0.2rem 0.6rem', borderRadius: '999px' }}>
+                          {overviewCyclesData.length} {overviewCyclesData.length === 1 ? 'ciclo' : 'ciclos'}
+                        </span>
+                        <span style={{ background: 'rgba(255,255,255,0.06)', padding: '0.2rem 0.6rem', borderRadius: '999px' }}>
+                          {analytics.groupedColumns.length} grupos
+                        </span>
+                        <span style={{ background: 'rgba(255,255,255,0.06)', padding: '0.2rem 0.6rem', borderRadius: '999px' }}>
+                          {analytics.columns.length} módulos
+                        </span>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '1.25rem', flexWrap: 'wrap' }}>
+                      {/* Nota media del departamento */}
+                      <div
+                        style={{
+                          padding: '0.9rem 1.35rem',
+                          borderRadius: '16px',
+                          background: deptScoreHeat.background,
+                          border: '1px solid rgba(255,255,255,0.08)',
+                          minWidth: '150px',
+                          textAlign: 'center'
+                        }}
+                      >
+                        <div style={{ fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.8px', color: 'var(--text-secondary)', fontWeight: '700' }}>
+                          Nota media Dpto.
+                        </div>
+                        <div style={{ fontSize: '2.2rem', fontWeight: '900', lineHeight: 1.15, color: deptScoreHeat.color, marginTop: '0.15rem' }}>
+                          {formatScore(currentMatrixData.mediaGlobal)}
+                        </div>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>sobre 10</div>
+                      </div>
+
+                      {/* Participación media del departamento */}
+                      <div
+                        style={{
+                          padding: '0.9rem 1.35rem',
+                          borderRadius: '16px',
+                          background: deptPartHeat.background,
+                          border: '1px solid rgba(255,255,255,0.08)',
+                          minWidth: '185px'
+                        }}
+                      >
+                        <div style={{ fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.8px', color: 'var(--text-secondary)', fontWeight: '700' }}>
+                          Participación media
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '0.6rem', marginTop: '0.15rem' }}>
+                          <span style={{ fontSize: '2.1rem', fontWeight: '900', lineHeight: 1.15, color: deptPartHeat.color }}>
+                            {formatPercent(currentMatrixData.participacionGlobal)}
+                          </span>
+                          <span style={{ fontSize: '0.82rem', fontWeight: '700', color: 'var(--text-secondary)' }}>
+                            {formatParticipationRatio(currentMatrixData.totalRespuestas, currentMatrixData.totalAlumnosGlobal)}
+                          </span>
+                        </div>
+                        <div style={{ width: '100%', height: '6px', background: 'rgba(255,255,255,0.08)', borderRadius: '999px', overflow: 'hidden', marginTop: '0.45rem' }}>
+                          <div style={{ width: `${Math.min(100, Math.max(0, deptPartPct))}%`, height: '100%', background: deptPartHeat.color, borderRadius: '999px', transition: 'width 0.3s ease' }} />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Burbujas por Ciclo */}
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(235px, 1fr))',
+                  gap: '1rem'
+                }}
+              >
+                {overviewCyclesData.map((cycle) => {
+                  const cs = getCycleStyle(cycle.ciclo);
+                  const isSelected = selectedOverviewCycle === cycle.ciclo;
+                  const scoreHeat = getScoreHeatmapStyle(cycle.nota);
+                  const partHeat = getParticipationHeatmapStyle(cycle.participacion);
+                  const partPct =
+                    cycle.participacion !== null && cycle.participacion !== undefined
+                      ? Math.round(cycle.participacion * 100)
+                      : 0;
+
+                  return (
+                    <button
+                      key={cycle.ciclo}
+                      type="button"
+                      className="glass-panel card-hover"
+                      onClick={() =>
+                        setSelectedOverviewCycle((prev) => (prev === cycle.ciclo ? null : cycle.ciclo))
+                      }
+                      style={{
+                        textAlign: 'left',
+                        padding: '1.25rem 1.35rem',
+                        borderRadius: '18px',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.9rem',
+                        border: isSelected ? `2px solid ${cs.border}` : '1px solid rgba(255,255,255,0.08)',
+                        borderTop: `4px solid ${cs.border}`,
+                        background: isSelected ? cs.bg : 'rgba(255,255,255,0.03)',
+                        boxShadow: isSelected ? `0 8px 24px rgba(0, 0, 0, 0.3)` : 'none',
+                        transition: 'all 0.2s ease',
+                        color: 'inherit'
+                      }}
+                    >
+                      {/* Cabecera del ciclo */}
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
+                        <div style={{ minWidth: 0 }}>
+                          <span
+                            style={{
+                              display: 'inline-block',
+                              padding: '0.22rem 0.65rem',
+                              borderRadius: '8px',
+                              background: cs.bg,
+                              border: `1px solid ${cs.border}`,
+                              color: cs.text,
+                              fontWeight: '800',
+                              fontSize: '0.92rem',
+                              letterSpacing: '0.5px'
+                            }}
+                          >
+                            {cycle.ciclo}
+                          </span>
+                          <div
+                            style={{
+                              fontSize: '0.78rem',
+                              color: 'var(--text-secondary)',
+                              marginTop: '0.4rem',
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis'
+                            }}
+                            title={cycle.titulo}
+                          >
+                            {cycle.titulo}
+                          </div>
+                        </div>
+                        <span style={{ color: cs.text, flexShrink: 0, marginTop: '0.15rem' }}>
+                          {isSelected ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+                        </span>
+                      </div>
+
+                      {/* Nota media y Participación media */}
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', alignItems: 'stretch' }}>
+                        <div
+                          style={{
+                            padding: '0.65rem 0.75rem',
+                            borderRadius: '12px',
+                            background: scoreHeat.background,
+                            border: '1px solid rgba(255,255,255,0.06)'
+                          }}
+                        >
+                          <div style={{ fontSize: '0.66rem', textTransform: 'uppercase', letterSpacing: '0.6px', color: 'var(--text-secondary)', fontWeight: '700' }}>
+                            Nota media
+                          </div>
+                          <div style={{ fontSize: '1.65rem', fontWeight: '900', color: scoreHeat.color, lineHeight: 1.2, marginTop: '0.1rem' }}>
+                            {formatScore(cycle.nota)}
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            padding: '0.65rem 0.75rem',
+                            borderRadius: '12px',
+                            background: partHeat.background,
+                            border: '1px solid rgba(255,255,255,0.06)'
+                          }}
+                        >
+                          <div style={{ fontSize: '0.66rem', textTransform: 'uppercase', letterSpacing: '0.6px', color: 'var(--text-secondary)', fontWeight: '700' }}>
+                            Part. media
+                          </div>
+                          <div style={{ fontSize: '1.5rem', fontWeight: '900', color: partHeat.color, lineHeight: 1.2, marginTop: '0.1rem' }}>
+                            {formatPercent(cycle.participacion)}
+                          </div>
+                          <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', fontWeight: '600' }}>
+                            {formatParticipationRatio(cycle.participantes, cycle.totalAlumnos)}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Barra de participación y pie */}
+                      <div>
+                        <div style={{ width: '100%', height: '5px', background: 'rgba(255,255,255,0.08)', borderRadius: '999px', overflow: 'hidden', marginBottom: '0.5rem' }}>
+                          <div style={{ width: `${Math.min(100, Math.max(0, partPct))}%`, height: '100%', background: partHeat.color, borderRadius: '999px' }} />
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                          <span>{cycle.groups.length} {cycle.groups.length === 1 ? 'grupo' : 'grupos'} · {cycle.modulesCount} mód.</span>
+                          <span style={{ color: cs.text, fontWeight: '700' }}>
+                            {isSelected ? 'Ocultar grupos' : 'Ver grupos'}
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Detalle desplegado de grupos del ciclo seleccionado */}
+              {selectedOverviewCycle && (() => {
+                const cycleObj = overviewCyclesData.find((c) => c.ciclo === selectedOverviewCycle);
+                if (!cycleObj) return null;
+                const cs = getCycleStyle(cycleObj.ciclo);
+
+                return (
+                  <div
+                    className="glass-panel animate-fade-in"
+                    style={{
+                      padding: '1.35rem 1.5rem',
+                      borderRadius: '20px',
+                      border: `1px solid ${cs.border}`,
+                      background: 'rgba(15, 23, 42, 0.55)'
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.1rem' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                        <span
+                          style={{
+                            padding: '0.28rem 0.75rem',
+                            borderRadius: '8px',
+                            background: cs.bg,
+                            border: `1px solid ${cs.border}`,
+                            color: cs.text,
+                            fontWeight: '800',
+                            fontSize: '0.9rem'
+                          }}
+                        >
+                          {cycleObj.ciclo}
+                        </span>
+                        <h3 style={{ margin: 0, fontSize: '1.08rem', fontWeight: '800', color: 'var(--text-primary)' }}>
+                          Grupos de {cycleObj.titulo}
+                        </h3>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => setSelectedOverviewCycle(null)}
+                        style={{ padding: '0.35rem 0.75rem', fontSize: '0.78rem' }}
+                      >
+                        Cerrar detalle
+                      </button>
+                    </div>
+
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                        gap: '1rem'
+                      }}
+                    >
+                      {cycleObj.groups.map((grp) => {
+                        const gScoreHeat = getScoreHeatmapStyle(grp.nota);
+                        const gPartHeat = getParticipationHeatmapStyle(grp.participacion);
+                        const gPartPct =
+                          grp.participacion !== null && grp.participacion !== undefined
+                            ? Math.round(grp.participacion * 100)
+                            : 0;
+
+                        return (
+                          <div
+                            key={grp.grupoNombre}
+                            style={{
+                              padding: '1.1rem 1.2rem',
+                              borderRadius: '16px',
+                              background: 'rgba(255,255,255,0.03)',
+                              border: '1px solid rgba(255,255,255,0.08)',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '0.8rem'
+                            }}
+                          >
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                              <div>
+                                <div style={{ fontSize: '1.05rem', fontWeight: '800', color: cs.text }}>
+                                  {grp.grupoNombre}
+                                </div>
+                                <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
+                                  {grp.modules.length} {grp.modules.length === 1 ? 'módulo' : 'módulos'}
+                                </div>
+                              </div>
+                              <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                                <div
+                                  style={{
+                                    padding: '0.35rem 0.65rem',
+                                    borderRadius: '10px',
+                                    background: gScoreHeat.background,
+                                    color: gScoreHeat.color,
+                                    fontWeight: '900',
+                                    fontSize: '1.1rem',
+                                    textAlign: 'center',
+                                    minWidth: '52px'
+                                  }}
+                                  title="Nota media del grupo"
+                                >
+                                  {formatScore(grp.nota)}
+                                </div>
+                                <div
+                                  style={{
+                                    padding: '0.35rem 0.65rem',
+                                    borderRadius: '10px',
+                                    background: gPartHeat.background,
+                                    color: gPartHeat.color,
+                                    fontWeight: '800',
+                                    fontSize: '0.88rem',
+                                    textAlign: 'center'
+                                  }}
+                                  title={`Participación media (${formatParticipationRatio(grp.participantes, grp.totalAlumnos)})`}
+                                >
+                                  {formatPercent(grp.participacion)}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>
+                                <span>Participación</span>
+                                <span style={{ fontWeight: '700' }}>
+                                  {formatParticipationRatio(grp.participantes, grp.totalAlumnos)} encuestas
+                                </span>
+                              </div>
+                              <div style={{ width: '100%', height: '5px', background: 'rgba(255,255,255,0.08)', borderRadius: '999px', overflow: 'hidden' }}>
+                                <div style={{ width: `${Math.min(100, Math.max(0, gPartPct))}%`, height: '100%', background: gPartHeat.color, borderRadius: '999px' }} />
+                              </div>
+                            </div>
+
+                            {/* Desglose compacto por módulo (clicable para drilldown) */}
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: '0.65rem' }}>
+                              {grp.modules.map((m) => {
+                                const mHeat = getScoreHeatmapStyle(m.nota);
+                                const mPartHeat = getParticipationHeatmapStyle(m.participacion);
+                                return (
+                                  <button
+                                    key={m.col.imparticionId}
+                                    type="button"
+                                    onClick={() => setDrilldownCol(m.col)}
+                                    title={`${m.nombre} — Pulsa para ver el detalle del módulo`}
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'space-between',
+                                      gap: '0.5rem',
+                                      padding: '0.3rem 0.45rem',
+                                      borderRadius: '8px',
+                                      background: 'rgba(255,255,255,0.02)',
+                                      border: 'none',
+                                      color: 'inherit',
+                                      cursor: 'pointer',
+                                      fontSize: '0.78rem',
+                                      textAlign: 'left'
+                                    }}
+                                  >
+                                    <span style={{ fontWeight: '700', color: 'var(--text-primary)', minWidth: '46px' }}>
+                                      {m.sigla}
+                                    </span>
+                                    <span style={{ flex: 1, color: 'var(--text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontSize: '0.74rem' }}>
+                                      {m.nombre}
+                                    </span>
+                                    <span style={{ color: mPartHeat.color, fontWeight: '600', fontSize: '0.72rem', flexShrink: 0 }}>
+                                      {formatParticipationRatio(m.participantes, m.totalAlumnos)} ({formatPercent(m.participacion)})
+                                    </span>
+                                    <span
+                                      style={{
+                                        padding: '0.12rem 0.45rem',
+                                        borderRadius: '6px',
+                                        background: mHeat.background,
+                                        color: mHeat.color,
+                                        fontWeight: '800',
+                                        minWidth: '38px',
+                                        textAlign: 'center',
+                                        flexShrink: 0
+                                      }}
+                                    >
+                                      {formatScore(m.nota)}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+        </>
+      )}
 
       {/* ================= TAB 1: CUADRO MATRIZ DE RESULTADOS ================= */}
       {activeTab === 'matriz' && (

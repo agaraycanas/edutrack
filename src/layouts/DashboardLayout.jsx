@@ -208,7 +208,7 @@ export default function DashboardLayout({ children }) {
     // Si el rol activo no está permitido para este ítem, no lo mostramos
     if (!roles.includes('all') && !roles.includes(activeRole)) return null;
 
-    const isActive = location.pathname === to;
+    const isActive = location.pathname === to || (to !== '/home' && location.pathname.startsWith(`${to}/`));
     
     return (
       <div className="nav-item-container" style={{ 
@@ -220,17 +220,13 @@ export default function DashboardLayout({ children }) {
         <Link 
           to={to} 
           className={`nav-item ${isActive ? 'nav-item-active' : ''}`}
-          style={{
-            ...styles.navItem,
-            ...(isActive ? styles.navItemActive : {}),
-            ...(isSidebarOpen ? {} : { 
-              width: '42px',
-              height: '42px',
-              padding: 0,
-              margin: '4px 0',
-              justifyContent: 'center',
-              borderRadius: '10px'
-            })
+          style={isSidebarOpen ? undefined : { 
+            width: '40px',
+            height: '40px',
+            padding: 0,
+            margin: '2px 0',
+            justifyContent: 'center',
+            borderRadius: '10px'
           }}
         >
           <div style={{ 
@@ -238,13 +234,19 @@ export default function DashboardLayout({ children }) {
             display: 'flex', 
             alignItems: 'center', 
             justifyContent: 'center',
-            width: isSidebarOpen ? '18px' : '100%',
-            height: isSidebarOpen ? '18px' : '100%'
+            width: '18px',
+            height: '18px',
+            flexShrink: 0
           }}>
             {icon}
-            {badge > 0 && <span style={styles.badge}>{badge}</span>}
+            {!isSidebarOpen && badge > 0 && <span style={styles.badge}>{badge}</span>}
           </div>
-          {isSidebarOpen && <span>{label}</span>}
+          {isSidebarOpen && (
+            <>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
+              {badge > 0 && <span className="nav-badge-inline">{badge}</span>}
+            </>
+          )}
         </Link>
         {!isSidebarOpen && (
           <div className="sidebar-tooltip">
@@ -255,6 +257,236 @@ export default function DashboardLayout({ children }) {
       </div>
     );
   };
+
+  const icons = {
+    home: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+        <polyline points="9 22 9 12 15 12 15 22" />
+      </svg>
+    ),
+    teachers: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+        <circle cx="9" cy="7" r="4" />
+        <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+        <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+      </svg>
+    ),
+    approvals: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+        <circle cx="8.5" cy="7" r="4" />
+        <polyline points="17 11 19 13 23 9" />
+      </svg>
+    ),
+    departments: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="4" y="2" width="16" height="20" rx="2" ry="2" />
+        <path d="M9 22v-4h6v4" />
+        <path d="M8 6h.01" /><path d="M16 6h.01" />
+        <path d="M8 10h.01" /><path d="M16 10h.01" />
+        <path d="M8 14h.01" /><path d="M16 14h.01" />
+      </svg>
+    ),
+    studies: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M22 10v6M2 10l10-5 10 5-10 5z" />
+        <path d="M6 12v5c3 3 9 3 12 0v-5" />
+      </svg>
+    ),
+    subjects: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+        <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+      </svg>
+    ),
+    groups: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="3" y="3" width="7" height="7" rx="1.5" />
+        <rect x="14" y="3" width="7" height="7" rx="1.5" />
+        <rect x="14" y="14" width="7" height="7" rx="1.5" />
+        <rect x="3" y="14" width="7" height="7" rx="1.5" />
+      </svg>
+    ),
+    students: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M22 10v6M2 10l10-5 10 5-10 5z" />
+        <path d="M6 12v5c3 3 9 3 12 0v-5" />
+      </svg>
+    ),
+    academicYears: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+        <line x1="16" y1="2" x2="16" y2="6" />
+        <line x1="8" y1="2" x2="8" y2="6" />
+        <line x1="3" y1="10" x2="21" y2="10" />
+      </svg>
+    ),
+    holidays: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="12" cy="12" r="4" />
+        <path d="M12 2v2" /><path d="M12 20v2" />
+        <path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" />
+        <path d="M2 12h2" /><path d="M20 12h2" />
+        <path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" />
+      </svg>
+    ),
+    assignments: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <polygon points="12 2 2 7 12 12 22 7 12 2" />
+        <polyline points="2 17 12 22 22 17" />
+        <polyline points="2 12 12 17 22 12" />
+      </svg>
+    ),
+    summary: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+        <polyline points="14 2 14 8 20 8" />
+        <line x1="16" y1="13" x2="8" y2="13" />
+        <line x1="16" y1="17" x2="8" y2="17" />
+        <line x1="10" y1="9" x2="8" y2="9" />
+      </svg>
+    ),
+    schedule: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="12" cy="12" r="10" />
+        <polyline points="12 6 12 12 16 14" />
+      </svg>
+    ),
+    syllabi: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+        <rect x="8" y="2" width="8" height="4" rx="1" ry="1" />
+        <line x1="9" y1="12" x2="15" y2="12" />
+        <line x1="9" y1="16" x2="13" y2="16" />
+      </svg>
+    ),
+    absences: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+        <line x1="16" y1="2" x2="16" y2="6" />
+        <line x1="8" y1="2" x2="8" y2="6" />
+        <line x1="3" y1="10" x2="21" y2="10" />
+        <line x1="10" y1="14" x2="14" y2="18" />
+        <line x1="14" y1="14" x2="10" y2="18" />
+      </svg>
+    ),
+    surveys: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <line x1="18" y1="20" x2="18" y2="10" />
+        <line x1="12" y1="20" x2="12" y2="4" />
+        <line x1="6" y1="20" x2="6" y2="14" />
+      </svg>
+    )
+  };
+
+  const navSectionsByRole = {
+    superadmin: [
+      {
+        id: 'main',
+        items: [{ to: '/home', label: 'Inicio', icon: icons.home }]
+      },
+      {
+        id: 'gestion',
+        title: 'Gestión',
+        items: [
+          { to: '/users', label: 'Profesores', icon: icons.teachers },
+          { to: '/approvals', label: 'Solicitudes', icon: icons.approvals, badge: pendingCount }
+        ]
+      }
+    ],
+    jefe_estudios: [
+      {
+        id: 'main',
+        items: [{ to: '/home', label: 'Inicio', icon: icons.home }]
+      },
+      {
+        id: 'personal',
+        title: 'Personal',
+        items: [
+          { to: '/users', label: 'Profesores', icon: icons.teachers },
+          { to: '/approvals', label: 'Solicitudes', icon: icons.approvals, badge: pendingCount }
+        ]
+      },
+      {
+        id: 'centro',
+        title: 'Centro',
+        items: [
+          { to: '/academic-years', label: 'Curso Académico', icon: icons.academicYears },
+          { to: '/holidays', label: 'Festivos', icon: icons.holidays },
+          { to: '/departments', label: 'Departamentos', icon: icons.departments },
+          { to: '/studies', label: 'Estudios', icon: icons.studies },
+          { to: '/groups', label: 'Grupos', icon: icons.groups },
+          { to: '/subjects', label: 'Asignaturas', icon: icons.subjects }
+        ]
+      }
+    ],
+    jefe_departamento: [
+      {
+        id: 'main',
+        items: [{ to: '/home', label: 'Inicio', icon: icons.home }]
+      },
+      {
+        id: 'departamento',
+        title: 'Departamento',
+        items: [
+          { to: '/users', label: 'Profesores', icon: icons.teachers },
+          { to: '/approvals', label: 'Solicitudes', icon: icons.approvals, badge: pendingCount },
+          { to: '/subjects', label: 'Asignaturas', icon: icons.subjects },
+          { to: '/groups', label: 'Grupos', icon: icons.groups },
+          { to: '/management/alumnado', label: 'Alumnado', icon: icons.students }
+        ]
+      },
+      {
+        id: 'programaciones',
+        title: 'Programaciones',
+        items: [
+          { to: '/teaching-assignments', label: 'Imparticiones', icon: icons.assignments },
+          { to: '/management/resumen', label: 'Resúmenes', icon: icons.summary }
+        ]
+      },
+      {
+        id: 'calidad',
+        title: 'Calidad',
+        items: [
+          { to: '/management/encuestas', label: 'Encuestas', icon: icons.surveys }
+        ]
+      }
+    ],
+    profesor: [
+      {
+        id: 'main',
+        items: [{ to: '/home', label: 'Inicio', icon: icons.home }]
+      },
+      {
+        id: 'programaciones',
+        title: 'Programaciones',
+        items: [
+          { to: '/profesor/horarios', label: 'Horarios', icon: icons.schedule },
+          { to: '/profesor/programaciones', label: 'Programaciones', icon: icons.syllabi },
+          { to: '/profesor/ausencias', label: 'Ausencias', icon: icons.absences }
+        ]
+      },
+      {
+        id: 'calidad',
+        title: 'Calidad',
+        items: [
+          { to: '/profesor/encuestas', label: 'Encuestas', icon: icons.surveys }
+        ]
+      },
+      {
+        id: 'centro',
+        title: 'Centro',
+        items: [
+          { to: '/profesor/alumnado', label: 'Alumnado', icon: icons.students },
+          { to: '/users', label: 'Profesores', icon: icons.teachers }
+        ]
+      }
+    ]
+  };
+
+  const currentNavSections = navSectionsByRole[activeRole] || navSectionsByRole.profesor;
 
   const getRoleLabel = (role) => {
     const roleId = typeof role === 'string' ? role : role.rol;
@@ -497,7 +729,7 @@ export default function DashboardLayout({ children }) {
               onClick={() => setIsSidebarOpen(!isSidebarOpen)}
               title={isSidebarOpen ? "Contraer menú" : "Expandir menú"}
             >
-              <svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
             </button>
             {isSidebarOpen && <span style={styles.logoText}>EduTrack</span>}
           </div>
@@ -505,154 +737,30 @@ export default function DashboardLayout({ children }) {
         
         <nav style={{
           ...styles.nav, 
-          padding: isSidebarOpen ? '1.25rem 0.6rem' : '1.25rem 0',
+          padding: isSidebarOpen ? '0.9rem 0.65rem' : '0.9rem 0',
           alignItems: isSidebarOpen ? 'stretch' : 'center',
           overflowY: isSidebarOpen ? 'auto' : 'visible',
           overflowX: isSidebarOpen ? 'hidden' : 'visible'
         }}>
-          {/* GRUPO 1: Administración */}
-          <div className="nav-group" style={{ 
-            backgroundColor: 'rgba(99, 102, 241, 0.12)',
-            border: '1px solid rgba(99, 102, 241, 0.2)',
-            padding: isSidebarOpen ? '0.5rem' : '0.5rem 0'
-          }}>
-            {isSidebarOpen && <div className="nav-group-title">Gestión</div>}
-            <SidebarItem 
-              to="/home" 
-              label="Inicio" 
-              icon={<svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>} 
-            />
-            <SidebarItem 
-              to="/users" 
-              label="Profesores" 
-              icon={<svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>} 
-            />
-            <SidebarItem 
-              to="/approvals" 
-              label="Solicitudes" 
-              badge={pendingCount}
-              roles={['superadmin', 'jefe_estudios', 'jefe_departamento']}
-              icon={<svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="8.5" cy="7" r="4"></circle><line x1="20" y1="8" x2="20" y2="14"></line><line x1="23" y1="11" x2="17" y2="11"></line></svg>} 
-            />
-          </div>
-
-          {/* GRUPO 2: Estructura Académica */}
-          {(activeRole === 'jefe_estudios' || activeRole === 'jefe_departamento') && (
-            <div className="nav-group" style={{ 
-              backgroundColor: 'rgba(16, 185, 129, 0.12)',
-              border: '1px solid rgba(16, 185, 129, 0.2)',
-              padding: isSidebarOpen ? '0.5rem' : '0.5rem 0'
-            }}>
-              {isSidebarOpen && <div className="nav-group-title">Académico</div>}
-              <SidebarItem 
-                to="/departments" 
-                label="Departamentos" 
-                roles={['jefe_estudios']}
-                icon={<svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>} 
-              />
-              <SidebarItem 
-                to="/studies" 
-                label="Estudios" 
-                roles={['jefe_estudios']}
-                icon={<svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"></path><path d="M6 12v5c3 3 9 3 12 0v-5"></path></svg>} 
-              />
-              <SidebarItem 
-                to="/subjects" 
-                label="Asignaturas" 
-                roles={['jefe_estudios', 'jefe_departamento']}
-                icon={<svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>} 
-              />
-              <SidebarItem 
-                to="/teaching-assignments" 
-                label="Imparticiones" 
-                roles={['jefe_departamento']}
-                icon={<svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"></path><path d="M2 17l10 5 10-5"></path><path d="M2 12l10 5 10-5"></path></svg>} 
-              />
-              <SidebarItem 
-                to="/management/resumen" 
-                label="Generar Resumen" 
-                roles={['jefe_departamento']}
-                icon={<svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>} 
-              />
-              <SidebarItem 
-                to="/management/alumnado" 
-                label="Alumnado" 
-                roles={['jefe_departamento']}
-                icon={<svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>} 
-              />
-              <SidebarItem 
-                to="/management/encuestas" 
-                label="Encuestas Calidad" 
-                roles={['jefe_departamento']}
-                icon={<svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 20V10"></path><path d="M12 20V4"></path><path d="M6 20v-6"></path></svg>} 
-              />
+          {currentNavSections.map((section, idx) => (
+            <div key={section.id} className="nav-section" style={isSidebarOpen ? undefined : { width: '100%', alignItems: 'center', marginBottom: 0 }}>
+              {idx > 0 && (
+                <div className="nav-divider" style={isSidebarOpen ? { margin: '0.25rem 0.5rem 0.4rem' } : { width: '24px', margin: '0.45rem 0' }} />
+              )}
+              {isSidebarOpen && section.title && (
+                <div className="nav-section-title">{section.title}</div>
+              )}
+              {section.items.map((item) => (
+                <SidebarItem
+                  key={item.to}
+                  to={item.to}
+                  label={item.label}
+                  icon={item.icon}
+                  badge={item.badge}
+                />
+              ))}
             </div>
-          )}
-
-          {/* GRUPO 3: Organización */}
-          {(activeRole === 'jefe_estudios' || activeRole === 'jefe_departamento') && (
-            <div className="nav-group" style={{ 
-              backgroundColor: 'rgba(245, 158, 11, 0.12)',
-              border: '1px solid rgba(245, 158, 11, 0.2)',
-              padding: isSidebarOpen ? '0.5rem' : '0.5rem 0'
-            }}>
-              {isSidebarOpen && <div className="nav-group-title">Organización</div>}
-              <SidebarItem 
-                to="/academic-years" 
-                label="Curso Académico" 
-                roles={['jefe_estudios']}
-                icon={<svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>} 
-              />
-              <SidebarItem 
-                to="/groups" 
-                label="Grupos" 
-                roles={['jefe_estudios', 'jefe_departamento']}
-                icon={<svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>} 
-              />
-              <SidebarItem 
-                to="/holidays" 
-                label="Festivos" 
-                roles={['jefe_estudios']}
-                icon={<svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>} 
-              />
-            </div>
-          )}
-
-          {/* GRUPO EXTRA: Docencia (Para profesores) */}
-          {activeRole === 'profesor' && (
-            <div className="nav-group" style={{ 
-              backgroundColor: 'rgba(99, 102, 241, 0.12)',
-              border: '1px solid rgba(99, 102, 241, 0.2)',
-              padding: isSidebarOpen ? '0.5rem' : '0.5rem 0'
-            }}>
-              {isSidebarOpen && <div className="nav-group-title">Mi Docencia</div>}
-              <SidebarItem 
-                to="/profesor/horarios" 
-                label="Horarios" 
-                icon={<svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>} 
-              />
-              <SidebarItem 
-                to="/profesor/programaciones" 
-                label="Programaciones" 
-                icon={<svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>} 
-              />
-              <SidebarItem 
-                to="/profesor/ausencias" 
-                label="Ausencias" 
-                icon={<svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>} 
-              />
-              <SidebarItem 
-                to="/profesor/alumnado" 
-                label="Alumnado" 
-                icon={<svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"></path><path d="M6 12v5c3 3 9 3 12 0v-5"></path></svg>} 
-              />
-              <SidebarItem 
-                to="/profesor/encuestas" 
-                label="Encuestas" 
-                icon={<svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 20V10"></path><path d="M12 20V4"></path><path d="M6 20v-6"></path></svg>} 
-              />
-            </div>
-          )}
+          ))}
         </nav>
 
       </aside>

@@ -418,35 +418,83 @@ select option {
 }
 
 /* Sidebar Specific */
-.nav-group {
+.nav-section {
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
-  padding: 0.5rem;
-  border-radius: 12px;
-  margin-bottom: 1rem;
+  gap: 2px;
+  padding: 0;
+  margin-bottom: 0.75rem;
 }
 
-.nav-group-title {
-  font-size: 0.7rem;
+.nav-section:last-child {
+  margin-bottom: 0;
+}
+
+.nav-section-title {
+  font-size: 0.68rem;
   font-weight: 700;
-  color: var(--text-secondary);
+  color: rgba(160, 174, 192, 0.65);
   text-transform: uppercase;
-  letter-spacing: 0.05em;
-  padding: 0.5rem 0.75rem;
-  margin-top: 0.25rem;
+  letter-spacing: 0.08em;
+  padding: 0.5rem 0.75rem 0.35rem;
+  user-select: none;
+}
+
+.nav-divider {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  margin: 0.45rem 0.75rem;
+}
+
+.nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.55rem 0.75rem;
+  color: var(--text-secondary);
+  text-decoration: none;
+  font-size: 0.875rem;
+  font-weight: 500;
+  border-radius: 8px;
+  transition: background-color 0.18s ease, color 0.18s ease;
+  position: relative;
 }
 
 .nav-item-active {
-  background: rgba(255, 255, 255, 0.12) !important;
+  background: color-mix(in srgb, var(--active-role-color) 14%, transparent) !important;
   color: var(--active-role-color) !important;
   font-weight: 600;
-  box-shadow: inset 4px 0 0 var(--active-role-color), 0 4px 12px rgba(0, 0, 0, 0.1);
+}
+
+.nav-item-active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 58%;
+  border-radius: 0 3px 3px 0;
+  background-color: var(--active-role-color);
 }
 
 .nav-item:hover:not(.nav-item-active) {
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(255, 255, 255, 0.06);
   color: var(--text-primary);
+}
+
+.nav-badge-inline {
+  margin-left: auto;
+  background-color: #ef4444;
+  color: #ffffff;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1;
+  padding: 3px 7px;
+  border-radius: 999px;
+  min-width: 20px;
+  text-align: center;
 }
 
 .nav-item-container {
