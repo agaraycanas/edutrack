@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
+import { Eye, EyeOff } from 'lucide-react';
 import { auth, db } from '../../config/firebase';
 import { 
   sendSignInLinkToEmail, 
@@ -20,8 +21,11 @@ export default function Login() {
   const [authMode, setAuthMode] = useState('magic_link'); // 'magic_link' (default) | 'password' | 'reset_password' | 'set_new_password'
   const [userInput, setUserInput] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [newPassword, setNewPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [showConfirmNewPassword, setShowConfirmNewPassword] = useState(false);
   const [resetAccountEmail, setResetAccountEmail] = useState('');
   const [resetCode, setResetCode] = useState(null);
   const [emailSent, setEmailSent] = useState(false);
@@ -34,6 +38,7 @@ export default function Login() {
   const [unregisteredNoticeEmail, setUnregisteredNoticeEmail] = useState('');
   const [showNewTeacherForm, setShowNewTeacherForm] = useState(false);
   const [deptPassphrase, setDeptPassphrase] = useState('');
+  const [showDeptPassphrase, setShowDeptPassphrase] = useState(false);
   const [passphraseError, setPassphraseError] = useState(null);
   const [loading, setLoading] = useState(false);
   
@@ -423,29 +428,51 @@ export default function Login() {
             <form onSubmit={handleSaveNewPassword} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
               <div>
                 <label style={styles.label}>Nueva Contraseña (mínimo 6 caracteres)</label>
-                <input 
-                  type="password" 
-                  className="input-field" 
-                  placeholder="••••••••"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  required
-                  autoFocus
-                  style={{ width: '100%', padding: '0.85rem' }}
-                />
+                <div style={styles.passwordWrapper}>
+                  <input 
+                    type={showNewPassword ? 'text' : 'password'}
+                    className="input-field" 
+                    placeholder="••••••••"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    required
+                    autoFocus
+                    style={{ width: '100%', padding: '0.85rem', paddingRight: '2.75rem' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPassword((v) => !v)}
+                    aria-label={showNewPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                    title={showNewPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                    style={styles.passwordToggleBtn}
+                  >
+                    {showNewPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                </div>
               </div>
 
               <div>
                 <label style={styles.label}>Repite la Nueva Contraseña</label>
-                <input 
-                  type="password" 
-                  className="input-field" 
-                  placeholder="••••••••"
-                  value={confirmNewPassword}
-                  onChange={(e) => setConfirmNewPassword(e.target.value)}
-                  required
-                  style={{ width: '100%', padding: '0.85rem' }}
-                />
+                <div style={styles.passwordWrapper}>
+                  <input 
+                    type={showConfirmNewPassword ? 'text' : 'password'}
+                    className="input-field" 
+                    placeholder="••••••••"
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
+                    required
+                    style={{ width: '100%', padding: '0.85rem', paddingRight: '2.75rem' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmNewPassword((v) => !v)}
+                    aria-label={showConfirmNewPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                    title={showConfirmNewPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                    style={styles.passwordToggleBtn}
+                  >
+                    {showConfirmNewPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                </div>
               </div>
 
               <button 
@@ -770,21 +797,32 @@ export default function Login() {
                     <label style={{ fontSize: '0.78rem', fontWeight: '600', color: '#e2e8f0' }}>
                       Palabra de paso del departamento
                     </label>
-                    <input
-                      type="password"
-                      className="input-field"
-                      placeholder="Facilitada por tu Jefe de Departamento"
-                      value={deptPassphrase}
-                      onChange={(e) => {
-                        setDeptPassphrase(e.target.value);
-                        setPassphraseError(null);
-                      }}
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      required
-                      style={{ width: '100%', padding: '0.65rem 0.8rem', fontSize: '0.88rem' }}
-                    />
+                    <div style={styles.passwordWrapper}>
+                      <input
+                        type={showDeptPassphrase ? 'text' : 'password'}
+                        className="input-field"
+                        placeholder="Facilitada por tu Jefe de Departamento"
+                        value={deptPassphrase}
+                        onChange={(e) => {
+                          setDeptPassphrase(e.target.value);
+                          setPassphraseError(null);
+                        }}
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        required
+                        style={{ width: '100%', padding: '0.65rem 2.5rem 0.65rem 0.8rem', fontSize: '0.88rem' }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowDeptPassphrase((v) => !v)}
+                        aria-label={showDeptPassphrase ? 'Ocultar palabra de paso' : 'Mostrar palabra de paso'}
+                        title={showDeptPassphrase ? 'Ocultar palabra de paso' : 'Mostrar palabra de paso'}
+                        style={styles.passwordToggleBtn}
+                      >
+                        {showDeptPassphrase ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </button>
+                    </div>
                     {passphraseError && (
                       <div style={{ fontSize: '0.78rem', color: '#fca5a5', lineHeight: '1.4' }}>
                         {passphraseError}
@@ -883,15 +921,26 @@ export default function Login() {
                     ¿Crear / Olvidé mi contraseña?
                   </button>
                 </div>
-                <input 
-                  type="password" 
-                  className="input-field" 
-                  placeholder="••••••••"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                  style={{ width: '100%', padding: '0.85rem' }}
-                />
+                <div style={styles.passwordWrapper}>
+                  <input 
+                    type={showPassword ? 'text' : 'password'}
+                    className="input-field" 
+                    placeholder="••••••••"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                    style={{ width: '100%', padding: '0.85rem', paddingRight: '2.75rem' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                    title={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                    style={styles.passwordToggleBtn}
+                  >
+                    {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                </div>
               </div>
 
               <button 
@@ -1025,6 +1074,27 @@ const styles = {
   },
   label: {
     display: 'block', fontSize: '0.85rem', fontWeight: '500', color: 'var(--text-secondary)', marginBottom: '0.4rem'
+  },
+  passwordWrapper: {
+    position: 'relative',
+    width: '100%',
+    display: 'flex',
+    alignItems: 'center'
+  },
+  passwordToggleBtn: {
+    position: 'absolute',
+    right: '0.6rem',
+    top: '50%',
+    transform: 'translateY(-50%)',
+    background: 'none',
+    border: 'none',
+    color: 'var(--text-secondary)',
+    cursor: 'pointer',
+    padding: '0.3rem',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: '6px'
   },
   error: {
     color: '#ef4444', background: 'rgba(239, 68, 68, 0.1)', padding: '0.75rem', borderRadius: '0.5rem', border: '1px solid rgba(239, 68, 68, 0.2)', width: '100%', textAlign: 'center', fontSize: '0.85rem', marginBottom: '1.2rem'
